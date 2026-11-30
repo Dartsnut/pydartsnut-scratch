@@ -1,0 +1,250 @@
+"""Behavioural checks for the tracer engine against the committed fixture."""
+
+from __future__ import annotations
+
+import json
+import logging
+import zipfile
+from pathlib import Path
+
+from pydartsnut_scratch.inputs import InputState
+from pydartsnut_scratch.project import load
+from pydartsnut_scratch.renderer import PANEL_BYTES
+from pydartsnut_scratch.runtime import Engine
+
+FIXTURE = Path(__file__).parent / "fixtures" / "tracer.sb3"
+HAT = {
+    "opcode": "event_whenflagclicked",
+    "next": None,
+    "parent": None,
+    "inputs": {},
+    "fields": {},
+    "shadow": False,
+    "topLevel": True,
+    "x": 0,
+    "y": 0,
+}
+
+
+def make_engine() -> Engine:
+    return Engine(load(FIXTURE), InputState())
+
+
+def block(opcode, next=None, parent=None, inputs=None, fields=None, top=False):
+    return {
+        "opcode": opcode,
+        "next": next,
+        "parent": parent,
+        "inputs": inputs or {},
+        "fields": fields or {},
+        "shadow": False,
+        "topLevel": top,
+        "x": 0,
+        "y": 0,
+    }
+
+
+def project_from_blocks(tmp_path: Path, blocks: dict, name: str = "Tester") -> Engine:
+    project = {
+        "targets": [
+            {
+                "isStage": True,
+                "name": "Stage",
+                "variables": {"score": ["score", 0]},
+                "blocks": {},
+                "costumes": [],
+                "currentCostume": 0,
+                "layerOrder": 0,
+            },
+            {
+                "isStage": False,
+                "name": name,
+                "variables": {},
+                "blocks": blocks,
+                "costumes": [],
+                "currentCostume": 0,
+                "layerOrder": 1,
+                "x": 0,
+                "y": 0,
+            },
+        ]
+    }
+    path = tmp_path / "inline.sb3"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.json", json.dumps(project))
+    return Engine(load(path), InputState())
+
+
+def test_frames_are_panel_sized_and_animate():
+    engine = make_engine()
+    engine.green_flag()
+    frames = [engine.tick() for _ in range(60)]
+    assert all(len(frame) == PANEL_BYTES for frame in frames)
+    assert frames[0] != bytes(PANEL_BYTES), "the backdrop should paint something"
+    assert len({frames[0], frames[30], frames[-1]}) > 1, "nothing moved"
+
+
+def test_fixture_only_uses_implemented_blocks(caplog):
+    caplog.set_level(logging.WARNING)
+    engine = make_engine()
+    engine.green_flag()
+    for _ in range(60):
+        engine.tick()
+    assert [record.getMessage() for record in caplog.records] == []
+
+
+def test_green_flag_resets_sprite_position():
+    engine = make_engine()
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    for _ in range(20):
+        engine.tick()
+    assert sprite.x > 0
+
+    engine.green_flag()
+    assert (sprite.x, sprite.y) == (0, 0)
+    engine.tick()
+    assert sprite.x == 4  # the flag script starts over: one move of 4 steps
+
+
+def test_stop_freezes_position_but_keeps_painting():
+    engine = make_engine()
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    for _ in range(10):
+        engine.tick()
+    frozen = sprite.x
+    assert frozen != 0
+
+    engine.stop()
+    frames = [engine.tick() for _ in range(10)]
+    assert sprite.x == frozen
+    assert all(len(frame) == PANEL_BYTES for frame in frames)
+    assert len(set(frames)) == 1
+
+
+def test_edge_touching_turns_the_sprite_around():
+    engine = make_engine()
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    for _ in range(80):
+        engine.tick()
+    assert sprite.direction == -90  # bounced off the right edge and came back
+
+
+def test_repeat_runs_its_body_once_per_tick(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "loop"},
+        "loop": block(
+            "control_repeat",
+            parent="hat",
+            inputs={"TIMES": [1, [4, "3"]], "SUBSTACK": [2, "move"]},
+        ),
+        "move": block("motion_movesteps", parent="loop", inputs={"STEPS": [1, [4, "10"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    assert sprite.x == 10
+    engine.tick()
+    engine.tick()
+    assert sprite.x == 30
+    for _ in range(5):
+        engine.tick()
+    assert sprite.x == 30
+
+
+def test_wait_pauses_its_thread(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "pause"},
+        "pause": block("control_wait", next="move", parent="hat", inputs={"DURATION": [1, [4, "0.5"]]}),
+        "move": block("motion_movesteps", parent="pause", inputs={"STEPS": [1, [4, "10"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    for _ in range(5):
+        engine.tick()
+    assert sprite.x == 0
+    for _ in range(25):
+        engine.tick()
+    assert sprite.x == 10
+
+
+def test_if_else_takes_the_branch_its_condition_picks(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "branch"},
+        "branch": block(
+            "control_if_else",
+            parent="hat",
+            inputs={"CONDITION": [2, "less"], "SUBSTACK": [2, "up"], "SUBSTACK2": [2, "down"]},
+        ),
+        "less": block(
+            "operator_lt",
+            parent="branch",
+            inputs={"OPERAND1": [1, [10, "1"]], "OPERAND2": [1, [10, "2"]]},
+        ),
+        "up": block("motion_movesteps", parent="branch", inputs={"STEPS": [1, [4, "10"]]}),
+        "down": block("motion_movesteps", parent="branch", inputs={"STEPS": [1, [4, "-10"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    assert sprite.x == 10
+
+
+def test_a_landed_dart_clicks_the_sprite_and_broadcasts(tmp_path):
+    blocks = {
+        "click": block("event_whenthisspriteclicked", next="dart", top=True),
+        "dart": block(
+            "event_broadcast",
+            parent="click",
+            inputs={"BROADCAST_INPUT": [1, [11, "dart", "bmsg"]]},
+        ),
+        "receive": block(
+            "event_whenbroadcastreceived",
+            fields={"BROADCAST_OPTION": ["dart", "bmsg"]},
+            next="score",
+            top=True,
+        ),
+        "score": block(
+            "data_changevariableby",
+            parent="receive",
+            fields={"VARIABLE": ["score", "score"]},
+            inputs={"VALUE": [1, [4, "1"]]},
+        ),
+    }
+    engine = project_from_blocks(tmp_path, blocks, name="Tester")
+    engine.project.sprites[0].costumes = load(FIXTURE).sprites[0].costumes
+
+    sprite = engine.project.sprites[0]
+
+    engine.inputs.pointer = (sprite.x, sprite.y)
+    engine.inputs.mouse_down = True
+    engine.tick()  # the click hat broadcasts; receivers start on the next tick
+    engine.inputs.mouse_down = False
+    engine.tick()
+    assert engine.project.stage.variables["score"][1] == 1
+
+    engine.tick()
+    assert engine.project.stage.variables["score"][1] == 1  # one click only
+
+
+def test_unsupported_opcode_logs_once_and_keeps_running(tmp_path, caplog):
+    blocks = {
+        "hat": HAT | {"next": "weird"},
+        "weird": block("control_deleteallclones", next="move", parent="hat"),
+        "move": block("motion_movesteps", parent="weird", inputs={"STEPS": [1, [4, "5"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, name="Tester")
+
+    caplog.set_level(logging.WARNING)
+    engine.green_flag()
+    for _ in range(3):
+        engine.tick()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages == ["unsupported opcode control_deleteallclones on Tester"]
+    assert engine.project.sprites[0].x == 5  # the rest of the script still ran
