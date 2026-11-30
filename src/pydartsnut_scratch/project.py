@@ -114,6 +114,8 @@ def from_json(data: dict, assets: dict[str, bytes]) -> Project:
 
 
 def _target(entry: dict, assets: dict[str, bytes]) -> Target:
+    # Each costume is rasterised exactly once, at load; the centre is per entry,
+    # so entries sharing an md5 are deliberately not shared.
     costumes = [load_costume(costume, assets) for costume in entry.get("costumes") or []]
     current = int(entry.get("currentCostume") or 0)
     if costumes:
