@@ -1,0 +1,138 @@
+"""Load a .sb3 into targets and rasterised costumes."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .costume import Costume, CostumeError, load_costume
+
+
+class ProjectError(Exception):
+    """A project that cannot be opened; the message is shown to the user."""
+
+
+@dataclass
+class Target:
+    name: str
+    is_stage: bool = False
+    x: float = 0.0
+    y: float = 0.0
+    direction: float = 90.0
+    size: float = 100.0
+    visible: bool = True
+    rotation_style: str = "all around"
+    current_costume: int = 0
+    layer_order: int = 0
+    costumes: list[Costume] = field(default_factory=list)
+    blocks: dict[str, dict] = field(default_factory=dict)
+    variables: dict[str, list] = field(default_factory=dict)
+    bubble: str = ""
+    _saved: tuple | None = None
+
+    @property
+    def costume(self) -> Costume | None:
+        if not self.costumes:
+            return None
+        return self.costumes[min(max(self.current_costume, 0), len(self.costumes) - 1)]
+
+    def save_state(self) -> None:
+        """Snapshot what a green flag restores."""
+        self._saved = (
+            self.x,
+            self.y,
+            self.direction,
+            self.size,
+            self.visible,
+            self.current_costume,
+            self.bubble,
+            {key: [entry[0], entry[1]] for key, entry in self.variables.items()},
+        )
+
+    def restore(self) -> None:
+        if self._saved is None:
+            return
+        (
+            self.x,
+            self.y,
+            self.direction,
+            self.size,
+            self.visible,
+            self.current_costume,
+            self.bubble,
+            variables,
+        ) = self._saved
+        self.variables = {key: [entry[0], entry[1]] for key, entry in variables.items()}
+
+
+@dataclass
+class Project:
+    stage: Target
+    sprites: list[Target]
+
+    def targets(self) -> list[Target]:
+        return [self.stage, *self.sprites]
+
+
+def load(path: str | Path) -> Project:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            data = json.loads(archive.read("project.json"))
+            assets = {
+                info.filename: archive.read(info.filename)
+                for info in archive.infolist()
+                if not info.is_dir() and info.filename != "project.json"
+            }
+    except (OSError, KeyError, zipfile.BadZipFile, ValueError) as exc:
+        raise ProjectError(f"cannot read {path}: {exc}") from exc
+    try:
+        return from_json(data, assets)
+    except (KeyError, TypeError, ValueError, CostumeError) as exc:
+        raise ProjectError(f"{path} is not a usable Scratch 3 project: {exc}") from exc
+
+
+def from_json(data: dict, assets: dict[str, bytes]) -> Project:
+    raw_targets = data.get("targets") or []
+    stage_json = next((entry for entry in raw_targets if entry.get("isStage")), None)
+    if stage_json is None:
+        raise ValueError("no stage target")
+    stage = _target(stage_json, assets)
+    sprites = [_target(entry, assets) for entry in raw_targets if not entry.get("isStage")]
+
+    order = stage_json.get("layerOrder")
+    if isinstance(order, list) and order and all(isinstance(name, str) for name in order):
+        rank = {name: index for index, name in enumerate(order)}
+        sprites.sort(key=lambda sprite: rank.get(sprite.name, len(rank) + sprite.layer_order))
+    else:
+        sprites.sort(key=lambda sprite: sprite.layer_order)
+
+    for target in [stage, *sprites]:
+        target.save_state()
+    return Project(stage, sprites)
+
+
+def _target(entry: dict, assets: dict[str, bytes]) -> Target:
+    costumes = [load_costume(costume, assets) for costume in entry.get("costumes") or []]
+    current = int(entry.get("currentCostume") or 0)
+    if costumes:
+        current = min(max(current, 0), len(costumes) - 1)
+    return Target(
+        name=str(entry.get("name") or "target"),
+        is_stage=bool(entry.get("isStage")),
+        x=float(entry.get("x") or 0),
+        y=float(entry.get("y") or 0),
+        direction=float(entry.get("direction") or 90),
+        size=float(entry.get("size") or 100),
+        visible=bool(entry.get("visible", True)),
+        rotation_style=str(entry.get("rotationStyle") or "all around"),
+        current_costume=current,
+        layer_order=int(entry.get("layerOrder") or 0),
+        costumes=costumes,
+        blocks=dict(entry.get("blocks") or {}),
+        variables={
+            str(key): [str(value[0]), value[1]]
+            for key, value in (entry.get("variables") or {}).items()
+        },
+    )
