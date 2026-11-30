@@ -12,7 +12,13 @@ import math
 
 from . import values
 from .inputs import key_pressed
-from .renderer import STAGE_UNITS_X, STAGE_UNITS_Y, sprite_bounds, touching_edge
+from .renderer import (
+    STAGE_UNITS_X,
+    STAGE_UNITS_Y,
+    point_in_sprite,
+    sprite_bounds,
+    touching_edge,
+)
 
 # --- input helpers -----------------------------------------------------------
 
@@ -577,9 +583,13 @@ def sensing_keypressed(engine, target, block) -> bool:
 
 
 def touching(engine, target, block) -> bool:
-    wanted = values.to_string(engine.input_value(target, block, "TOUCHINGOBJECTMENU", ""))
+    wanted = values.to_string(engine.input_value(target, block, "TOUCHINGOBJECTMENU", "")).strip()
     if wanted == "_edge_":
         return touching_edge(target)
+    if wanted.lower() in ("_mouse_", "mouse-pointer"):
+        # A dart impact is the panel's pointer: it lands, and stays there.
+        pointer = engine.inputs.pointer
+        return pointer is not None and point_in_sprite(target, *pointer)
     bounds = sprite_bounds(target)
     if bounds is None or not target.visible:
         return False

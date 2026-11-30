@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .renderer import panel_to_stage
+from .renderer import PANEL_HEIGHT, panel_to_stage
+
+# The dartboard square the SDK maps dart coordinates onto; the panel draws its
+# whole 128x160 frame into it.
+DART_DISPLAY_SIZE = 128
 
 BUTTON_KEYS = {
     "btn_up": "up arrow",
@@ -50,7 +54,9 @@ class HardwareInputs(InputState):
         self.mouse_down = bool(hits)
         if hits:
             _, px, py = hits[-1]
-            self.pointer = panel_to_stage(px, py)
+            # A dart's coordinates are 0..127 over the square the panel draws its
+            # whole frame into, so a row lands at 160/128 of the row number.
+            self.pointer = panel_to_stage(px, py * PANEL_HEIGHT / DART_DISPLAY_SIZE)
 
 
 def key_pressed(buttons: dict[str, bool], key: str) -> bool:

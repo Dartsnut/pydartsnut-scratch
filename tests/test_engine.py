@@ -1193,3 +1193,41 @@ def test_firing_a_running_hat_restarts_it_instead_of_stacking_a_copy(tmp_path):
         engine.tick()
     assert len(engine.threads) == 2, "one sender and one receiver, not thirty receivers"
     assert str(engine.project.sprites[0].variables["hits"][1]) == "0", "the restarted wait never ends"
+
+
+def test_a_dart_lands_as_the_pointer(tmp_path):
+    from pydartsnut_scratch.inputs import HardwareInputs
+
+    class Device:
+        hits = [(0, 64, 38)]
+
+        def get_buttons(self):
+            return {}
+
+        def get_dart_hits(self):
+            hits, self.hits = self.hits, []
+            return hits
+
+    inputs = HardwareInputs(Device())
+    inputs.poll()
+    x, y = inputs.pointer
+    assert inputs.mouse_down is True
+    assert abs(x) < 1 and abs(y) < 3, "the middle of the panel is the middle of the stage"
+    inputs.poll()
+    assert inputs.mouse_down is False, "an impact is one tick, not a held button"
+    assert inputs.pointer == (x, y), "the pointer stays where the dart landed"
+
+
+def test_touching_the_mouse_pointer_uses_where_the_dart_landed(tmp_path):
+    from pydartsnut_scratch import blocks
+
+    engine = project_from_blocks(tmp_path, {}, costume=True)
+    sprite = engine.project.sprites[0]
+    read = lambda: blocks.REPORTERS["sensing_touchingobject"](
+        engine, sprite, {"inputs": {"TOUCHINGOBJECTMENU": [1, [10, "_mouse_"]]}, "fields": {}}
+    )
+    assert read() is False, "no pointer, no touch"
+    engine.inputs.pointer = (0.0, 0.0)
+    assert read() is True
+    engine.inputs.pointer = (200.0, 150.0)
+    assert read() is False, "a pointer far away touches nothing"
