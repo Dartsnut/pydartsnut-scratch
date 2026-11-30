@@ -4,7 +4,8 @@ The lists are the block set of the pinned scratch-vm (4.2.0, core plus the pen
 extension), extracted from its primitive maps rather than written by hand, so a
 block cannot enter or leave the claim by typo. Extensions the device does not
 carry — music, video, text2speech, translate, micro:bit — are outside the claim
-by decision (ADR-0003): a project using them is stripped at open, not run.
+by decision (ADR-0006): a project using them keeps those blocks, marked as
+noops, and does not run them.
 
 `census` answers the only question that makes "supported" mean something: given
 a project, which blocks does it use that this engine will not run?

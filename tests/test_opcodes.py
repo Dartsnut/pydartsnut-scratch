@@ -7,6 +7,7 @@ change to it has to be deliberate.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -66,3 +67,15 @@ def test_hats_are_dispatched_by_the_runtime_it_declares():
     assert runtime.HATS
     for opcode in runtime.HATS:
         assert opcode in opcodes.SUPPORTED
+
+
+def test_the_cli_prints_the_vocabulary_the_editor_marks_from(capsys):
+    """The editor draws a noop mark from this output, so it must be the dispatch table itself."""
+    from pydartsnut_scratch import __version__
+    from pydartsnut_scratch.__main__ import main
+
+    assert main(["--vocabulary"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["engine"] == __version__
+    assert set(payload["implemented"]) == set(opcodes.implemented())
+    assert set(payload["supported"]) == set(opcodes.SUPPORTED)

@@ -17,6 +17,10 @@ from .renderer import PANEL_BYTES
 
 def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
+    if args.vocabulary:
+        return _vocabulary()
+    if not args.sb3:
+        return _fail("--sb3 is required unless --vocabulary is given")
     try:
         project = load(args.sb3)
     except ProjectError as exc:
@@ -100,6 +104,27 @@ def _census(project) -> int:
     return 0 if not findings["unsupported"] and not findings["unimplemented"] else 1
 
 
+def _vocabulary() -> int:
+    """Print the vocabulary as JSON, for the editor that marks unsupported blocks.
+
+    `supported` is the claim, `implemented` is dispatch. The editor marks a block
+    whenever it is not in `implemented`, so a gap shows up as a mark rather than
+    as a surprise at run time.
+    """
+    import json
+
+    from . import __version__
+    from .opcodes import SUPPORTED, implemented
+
+    payload = {
+        "engine": __version__,
+        "supported": sorted(SUPPORTED),
+        "implemented": sorted(implemented()),
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def _check_segment(name: str) -> str | None:
     """Return a user-facing message when the segment is absent, else None.
 
@@ -121,7 +146,12 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         prog="pydartsnut_scratch",
         description="Run a Scratch 3 .sb3 project on the Dartsnut panel.",
     )
-    parser.add_argument("--sb3", required=True, help="path to the .sb3 project")
+    parser.add_argument("--sb3", help="path to the .sb3 project")
+    parser.add_argument(
+        "--vocabulary",
+        action="store_true",
+        help="print the block vocabulary as JSON: what the engine claims and what it runs, then exit",
+    )
     parser.add_argument(
         "--census",
         action="store_true",
