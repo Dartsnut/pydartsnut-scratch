@@ -7,7 +7,7 @@ import logging
 import math
 
 from . import blocks as impl
-from .inputs import BUTTON_KEYS, InputState
+from .inputs import BUTTON_KEYS, InputState, resolve_key
 from .project import Project, Target
 from .renderer import Renderer, point_in_sprite
 from .values import to_string
@@ -76,13 +76,19 @@ class Thread:
         "sleep_until",
         "counters",
         "target",
+        "top",
         "waiter",
         "waiting_on",
     )
 
-    def __init__(self, engine: Engine, target: Target, block_id: str | None) -> None:
+    def __init__(
+        self, engine: Engine, target: Target, block_id: str | None, top: str | None = None
+    ) -> None:
         self.engine = engine
         self.target = target
+        # The hat block this thread belongs to; a re-fire restarts it rather
+        # than running two copies of the same script.
+        self.top = top
         self.frames = [Frame(block_id)]
         self.sleep_until = 0.0
         # Work a block must do when its sleep ends, before the next block runs:
@@ -100,6 +106,16 @@ class Thread:
         # `for each` keeps its iteration count here, keyed by its block id.
         self.counters: dict[str, int] = {}
         self.done = block_id is None
+
+    def restart(self, block_id: str | None) -> None:
+        self.frames = [Frame(block_id)]
+        self.done = block_id is None
+        self.sleep_until = 0.0
+        self.on_resume.clear()
+        self.waiting_on.clear()
+        self.waiter = None
+        self.glide = None
+        self.counters.clear()
 
     def frame(self, block_id: str) -> Frame:
         return Frame(block_id)
@@ -235,16 +251,30 @@ class Engine:
     def _start_hats(self, opcode: str, match=None, targets=None) -> list[Thread]:
         started = []
         for target in targets if targets is not None else self.project.targets():
-            for block in target.blocks.values():
+            for block_id, block in target.blocks.items():
                 if block.get("opcode") != opcode or block.get("shadow"):
                     continue
                 if not block.get("topLevel"):
                     continue
                 if match is not None and not match(block):
                     continue
-                thread = Thread(self, target, block.get("next"))
-                self.threads.append(thread)
-                started.append(thread)
+                # Scratch runs one thread per hat per target: firing it again
+                # restarts the script from the top instead of stacking another
+                # copy, which is what a `broadcast` inside a `forever` relies on.
+                running = next(
+                    (
+                        thread
+                        for thread in self.threads
+                        if thread.target is target and thread.top == block_id and not thread.done
+                    ),
+                    None,
+                )
+                if running is None:
+                    running = Thread(self, target, block.get("next"), block_id)
+                    self.threads.append(running)
+                else:
+                    running.restart(block.get("next"))
+                started.append(running)
         return started
 
     def start_broadcast(self, name: str) -> list[Thread]:
@@ -325,7 +355,7 @@ class Engine:
                 continue
             self._start_hats(
                 "event_whenkeypressed",
-                lambda block, key=key: _field(block, "KEY_OPTION").lower() == key,
+                lambda block, key=key: resolve_key(_field(block, "KEY_OPTION")) == key,
             )
         self._last_buttons = dict(buttons)
 
@@ -352,8 +382,15 @@ class Engine:
                     continue
                 key = (target.name, block_id)
                 if current and not self._hat_state.get(key):
-                    self.threads.append(Thread(self, target, block.get("next")))
+                    self._start_hat(target, block_id, block)
                 self._hat_state[key] = current
+
+    def _start_hat(self, target: Target, block_id: str, block: dict) -> None:
+        for thread in self.threads:
+            if thread.target is target and thread.top == block_id and not thread.done:
+                thread.restart(block.get("next"))
+                return
+        self.threads.append(Thread(self, target, block.get("next"), block_id))
 
     def greater_than(self, target: Target, block: dict) -> bool:
         from . import values

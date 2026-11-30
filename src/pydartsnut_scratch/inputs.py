@@ -16,6 +16,18 @@ BUTTON_KEYS = {
 }
 _KEY_BUTTONS = {key: button for button, key in BUTTON_KEYS.items()}
 
+# The panel has six buttons and no space bar, and the device has the same six.
+# A project authored in Scratch to start on `space` starts on A. One table,
+# applied to both the `when key pressed` hat and the `key pressed?` reporter, so
+# the two cannot disagree about what a press means.
+KEY_ALIASES = {"space": "a"}
+
+
+def resolve_key(key: str) -> str:
+    """The key the panel actually has, for a key a project asks about."""
+    key = key.strip().lower()
+    return KEY_ALIASES.get(key, key)
+
 
 @dataclass
 class InputState:
@@ -42,8 +54,8 @@ class HardwareInputs(InputState):
 
 
 def key_pressed(buttons: dict[str, bool], key: str) -> bool:
-    key = key.strip().lower()
-    if key == "any":
+    if key.strip().lower() == "any":
         return any(buttons.values())
+    key = resolve_key(key)
     button = _KEY_BUTTONS.get(key)
     return bool(buttons.get(button)) if button else False

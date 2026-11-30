@@ -1138,3 +1138,58 @@ def test_a_costume_menu_block_resolves_to_its_choice(tmp_path):
     engine.tick()
     assert sprite.costume.name == "third", "the menu's field is the costume that was chosen"
     assert sprite_bounds(sprite) is not None
+
+
+def test_space_is_the_a_button_both_as_hat_and_reporter(tmp_path):
+    from pydartsnut_scratch import blocks
+
+    blocks_table = {
+        "hat": HAT | {"next": None},
+        "space_hat": {
+            "opcode": "event_whenkeypressed", "next": "fired", "parent": None,
+            "inputs": {}, "fields": {"KEY_OPTION": ["space", None]},
+            "shadow": False, "topLevel": True, "x": 0, "y": 0,
+        },
+        **MARK_ALIVE,
+    }
+    engine = project_from_blocks(tmp_path, blocks_table, variables={"fired": ["fired", 0]})
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    assert float(sprite.variables["fired"][1]) == 0, "nothing is pressed yet"
+
+    engine.inputs.buttons = {"btn_a": True}
+    engine.tick()
+    engine.tick()
+    assert float(sprite.variables["fired"][1]) == 1, "the A button fires a space hat"
+
+    pressed = blocks.REPORTERS["sensing_keypressed"]
+    read = pressed(engine, sprite, {"inputs": {"KEY_OPTION": [1, [10, "space"]]}, "fields": {}})
+    assert read is True
+    read = pressed(engine, sprite, {"inputs": {"KEY_OPTION": [1, [10, "b"]]}, "fields": {}})
+    assert read is False
+
+
+def test_firing_a_running_hat_restarts_it_instead_of_stacking_a_copy(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "forever"},
+        "forever": block("control_forever", parent="hat", inputs={"SUBSTACK": [2, "cast"]}),
+        "cast": block("event_broadcast", parent="forever",
+                      inputs={"BROADCAST_INPUT": [1, [11, "ping"]]}),
+        "receiver": {
+            "opcode": "event_whenbroadcastreceived", "next": "hold", "parent": None,
+            "inputs": {}, "fields": {"BROADCAST_OPTION": ["ping", "ping"]},
+            "shadow": False, "topLevel": True, "x": 0, "y": 0,
+        },
+        "hold": block("control_wait", next="count", parent="receiver",
+                      inputs={"DURATION": [1, [4, "5"]]}),
+        "count": block("data_changevariableby", parent="hold",
+                       inputs={"VALUE": [1, [4, "1"]]},
+                       fields={"VARIABLE": ["hits", "hits"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"hits": ["hits", 0]})
+    engine.green_flag()
+    for _ in range(30):
+        engine.tick()
+    assert len(engine.threads) == 2, "one sender and one receiver, not thirty receivers"
+    assert str(engine.project.sprites[0].variables["hits"][1]) == "0", "the restarted wait never ends"
