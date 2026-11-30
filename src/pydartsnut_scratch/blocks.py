@@ -940,6 +940,84 @@ def askandwait(engine, thread, block_id, block) -> bool:
     return False
 
 
+# --- sound -------------------------------------------------------------------
+
+
+def _sound(engine, thread, block):
+    wanted = _choice(engine, thread, block, "SOUND_MENU", "")
+    sounds = thread.target.sounds or engine.project.stage.sounds
+    if not sounds:
+        return None
+    if not wanted:
+        return sounds[0]
+    return next((sound for sound in sounds if sound.name.lower() == wanted), sounds[0])
+
+
+def play(engine, thread, block_id, block) -> bool:
+    sound = _sound(engine, thread, block)
+    # shortcut: nothing decodes or mixes samples — the panel has no audio sink
+    # yet (#54) — so a sound is scheduled for its real length but stays silent.
+    engine.warn("sound: the panel has no audio sink, so sounds are silent")
+    return False
+
+
+def playuntildone(engine, thread, block_id, block) -> bool:
+    sound = _sound(engine, thread, block)
+    seconds = sound.seconds if sound is not None else 0.0
+    if seconds <= 0:
+        return False
+    engine.warn("sound: the panel has no audio sink, so sounds are silent")
+    thread.sleep_until = engine.time + seconds
+    return True
+
+
+def stopallsounds(engine, thread, block_id, block) -> bool:
+    return False  # nothing is playing, so there is nothing to stop
+
+
+def setvolumeto(engine, thread, block_id, block) -> bool:
+    engine.sound_volume = min(max(_number(engine, thread, block, "VOLUME"), 0.0), 100.0)
+    return False
+
+
+def changevolumeby(engine, thread, block_id, block) -> bool:
+    engine.sound_volume = min(
+        max(engine.sound_volume + _number(engine, thread, block, "VOLUME"), 0.0), 100.0
+    )
+    return False
+
+
+_SOUND_EFFECTS = ("pitch", "pan")
+
+
+def seteffectto_sound(engine, thread, block_id, block) -> bool:
+    name = _choice(engine, thread, block, "EFFECT", "pitch")
+    if name in _SOUND_EFFECTS:
+        engine.sound_effects[name] = min(max(_number(engine, thread, block, "VALUE"), -100.0), 100.0)
+    return False
+
+
+def changeeffectby_sound(engine, thread, block_id, block) -> bool:
+    name = _choice(engine, thread, block, "EFFECT", "pitch")
+    if name in _SOUND_EFFECTS:
+        engine.sound_effects[name] = min(
+            max(engine.sound_effects.get(name, 0.0) + _number(engine, thread, block, "VALUE"), -100.0),
+            100.0,
+        )
+    return False
+
+
+def cleareffects_sound(engine, thread, block_id, block) -> bool:
+    engine.sound_effects.clear()
+    return False
+
+
+def _menu_field(block: dict, name: str) -> str:
+    """A menu block carries its value in a field, not an input."""
+    field = block.get("fields", {}).get(name)
+    return values.to_string(field[0]) if field else ""
+
+
 # --- pen ---------------------------------------------------------------------
 
 
@@ -1146,6 +1224,14 @@ BLOCKS = {
     ),
     "sensing_askandwait": askandwait,
     "sensing_setdragmode": setdragmode,
+    "sound_play": play,
+    "sound_playuntildone": playuntildone,
+    "sound_stopallsounds": stopallsounds,
+    "sound_setvolumeto": setvolumeto,
+    "sound_changevolumeby": changevolumeby,
+    "sound_seteffectto": seteffectto_sound,
+    "sound_changeeffectby": changeeffectby_sound,
+    "sound_cleareffects": cleareffects_sound,
     "pen_penDown": pendown,
     "pen_penUp": penup,
     "pen_clear": pen_clear,
@@ -1177,6 +1263,10 @@ REPORTERS = {
     "motion_yposition": lambda engine, target, block: target.y,
     "motion_direction": lambda engine, target, block: target.direction,
     "control_get_counter": lambda engine, target, block: engine.counter,
+    "sound_volume": lambda engine, target, block: engine.sound_volume,
+    "sound_sounds_menu": lambda engine, target, block: _menu_field(block, "SOUND_MENU"),
+    "sound_beats_menu": lambda engine, target, block: _menu_field(block, "BEATS"),
+    "sound_effects_menu": lambda engine, target, block: _menu_field(block, "EFFECT"),
     "sensing_mousex": lambda engine, target, block: (
         engine.inputs.pointer[0] if engine.inputs.pointer else 0
     ),

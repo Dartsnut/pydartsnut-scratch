@@ -161,6 +161,8 @@ class Engine:
         self.pen_size = 1.0
         # Scratch 2's shade is a separate dial: 50 is the colour as set.
         self.pen_shade = 50.0
+        self.sound_volume = 100.0
+        self.sound_effects: dict[str, float] = {}
 
     # --- control ---------------------------------------------------------
 

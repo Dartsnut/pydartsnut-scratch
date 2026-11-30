@@ -49,13 +49,13 @@ def test_an_unsupported_extension_is_reported_as_unsupported():
         blocks = {
             "a": {"opcode": "event_whenflagclicked"},
             "b": {"opcode": "music_playDrumForBeats"},
-            "c": {"opcode": "sound_volume"},
+            "c": {"opcode": "procedures_call"},
             "d": {"opcode": "not-an-opcode"},
         }
 
     findings = opcodes.census([Target()])
     assert findings["unsupported"] == ["music_playDrumForBeats", "not-an-opcode"]
-    assert findings["unimplemented"] == ["sound_volume"]
+    assert findings["unimplemented"] == ["procedures_call"]
 
 
 def test_hats_are_dispatched_by_the_runtime_it_declares():

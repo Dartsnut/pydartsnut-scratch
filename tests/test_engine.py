@@ -930,3 +930,47 @@ def test_stamp_marks_the_pen_layer(tmp_path):
     engine.green_flag()
     engine.tick()
     assert engine.renderer.pen_surface.makeImageSnapshot().toarray().sum() > 0
+
+
+def test_sound_volume_and_effects_are_state(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "quiet"},
+        "quiet": block("sound_setvolumeto", next="louder", parent="hat",
+                       inputs={"VOLUME": [1, [4, "40"]]}),
+        "louder": block("sound_changevolumeby", next="pitch", parent="quiet",
+                        inputs={"VOLUME": [1, [4, "90"]]}),
+        "pitch": block("sound_seteffectto", next="clear", parent="louder",
+                       inputs={"VALUE": [1, [4, "50"]]},
+                       fields={"EFFECT": ["pitch", None]}),
+        "clear": block("sound_cleareffects", parent="pitch"),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert engine.sound_volume == 100.0, "the volume clamps at 100"
+    assert engine.sound_effects == {}, "clearing effects empties the map"
+
+
+def test_play_untildone_waits_for_the_sound_length(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    blocks = {
+        "hat": HAT | {"next": "play"},
+        "play": block("sound_playuntildone", next="after", parent="hat",
+                      inputs={"SOUND_MENU": [1, [10, "beep"]]}),
+        "after": block("data_setvariableto", parent="play",
+                       inputs={"VALUE": [1, [4, "1"]]},
+                       fields={"VARIABLE": ["done", "done"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"done": ["done", 0]})
+    from pydartsnut_scratch.project import Sound
+
+    engine.project.sprites[0].sounds = [Sound("beep", 0.5)]
+    engine.green_flag()
+    for _ in range(5):
+        engine.tick()
+    assert str(engine.project.sprites[0].variables["done"][1]) == "0", "still playing"
+    for _ in range(20):
+        engine.tick()
+    assert str(engine.project.sprites[0].variables["done"][1]) == "1"
+    assert any("no audio sink" in record.getMessage() for record in caplog.records)

@@ -18,6 +18,14 @@ CLONE_LIMIT = 300
 
 
 @dataclass
+class Sound:
+    """A sound's metadata; its samples are not decoded, only its length."""
+
+    name: str
+    seconds: float = 0.0
+
+
+@dataclass
 class Target:
     name: str
     is_stage: bool = False
@@ -30,6 +38,7 @@ class Target:
     current_costume: int = 0
     layer_order: int = 0
     costumes: list[Costume] = field(default_factory=list)
+    sounds: list[Sound] = field(default_factory=list)
     blocks: dict[str, dict] = field(default_factory=dict)
     variables: dict[str, list] = field(default_factory=dict)
     lists: dict[str, list] = field(default_factory=dict)
@@ -168,6 +177,18 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     # Each costume is rasterised exactly once, at load; the centre is per entry,
     # so entries sharing an md5 are deliberately not shared.
     costumes = [load_costume(costume, assets) for costume in entry.get("costumes") or []]
+    sounds = [
+        Sound(
+            name=str(sound.get("name") or "sound"),
+            seconds=(
+                float(sound.get("sampleCount") or 0) / float(sound.get("rate") or 48000)
+                if sound.get("rate")
+                else 0.0
+            ),
+        )
+        for sound in entry.get("sounds") or []
+        if isinstance(sound, dict)
+    ]
     current = int(entry.get("currentCostume") or 0)
     if costumes:
         current = min(max(current, 0), len(costumes) - 1)
@@ -183,6 +204,7 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
         current_costume=current,
         layer_order=int(entry.get("layerOrder") or 0),
         costumes=costumes,
+        sounds=sounds,
         blocks=dict(entry.get("blocks") or {}),
         variables={
             str(key): [str(value[0]), value[1]]

@@ -5,15 +5,3 @@ event_whenstageclicked
 event_whentouchingobject
 procedures_call
 procedures_definition
-sound_beats_menu
-sound_changeeffectby
-sound_changevolumeby
-sound_cleareffects
-sound_effects_menu
-sound_play
-sound_playuntildone
-sound_seteffectto
-sound_setvolumeto
-sound_sounds_menu
-sound_stopallsounds
-sound_volume
