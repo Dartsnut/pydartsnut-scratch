@@ -49,13 +49,17 @@ def test_an_unsupported_extension_is_reported_as_unsupported():
         blocks = {
             "a": {"opcode": "event_whenflagclicked"},
             "b": {"opcode": "music_playDrumForBeats"},
-            "c": {"opcode": "procedures_call"},
-            "d": {"opcode": "not-an-opcode"},
+            "c": {"opcode": "not-an-opcode"},
         }
 
     findings = opcodes.census([Target()])
     assert findings["unsupported"] == ["music_playDrumForBeats", "not-an-opcode"]
-    assert findings["unimplemented"] == ["procedures_call"]
+    assert findings["unimplemented"] == []
+
+
+def test_the_vocabulary_is_fully_implemented():
+    """Feature completeness: every opcode the engine claims runs."""
+    assert opcodes.known_gaps() == ()
 
 
 def test_hats_are_dispatched_by_the_runtime_it_declares():

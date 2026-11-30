@@ -1046,3 +1046,50 @@ def test_when_touching_object_hat_needs_a_rising_edge(tmp_path):
     for _ in range(3):
         engine.tick()
     assert float(engine.project.sprites[0].variables["fired"][1]) == 1, "the touch fired the hat"
+
+
+def test_custom_blocks_receive_arguments_and_can_recurse(tmp_path):
+    import json
+
+    proccode = "add %s %s"
+    call_mutation = {"proccode": proccode, "argumentids": json.dumps(["a", "b"])}
+    blocks = {
+        "hat": HAT | {"next": "call"},
+        "definition": {
+            "opcode": "procedures_definition", "next": "store", "parent": None,
+            "inputs": {"custom_block": [1, "definition_proto"]}, "fields": {},
+            "shadow": False, "topLevel": True, "x": 0, "y": 0,
+        },
+        "definition_proto": {
+            "opcode": "procedures_prototype", "next": None, "parent": "definition",
+            "inputs": {}, "fields": {}, "shadow": True, "topLevel": False,
+            "mutation": {"proccode": proccode, "argumentids": json.dumps(["a", "b"])},
+        },
+        "store": block("data_setvariableto", parent="definition",
+                       inputs={"VALUE": [3, "sum", [10, ""]]},
+                       fields={"VARIABLE": ["total", "total"]}),
+        "sum": {"opcode": "operator_add", "next": None, "parent": "store",
+                "inputs": {"NUM1": [3, "arg_a", [4, "0"]], "NUM2": [3, "arg_b", [4, "0"]]},
+                "fields": {}, "shadow": False, "topLevel": False},
+        "arg_a": {"opcode": "argument_reporter_string_number", "next": None, "parent": "sum",
+                  "inputs": {}, "fields": {"VALUE": ["a", None]}, "shadow": False,
+                  "topLevel": False},
+        "arg_b": {"opcode": "argument_reporter_string_number", "next": None, "parent": "sum",
+                  "inputs": {}, "fields": {"VALUE": ["b", None]}, "shadow": False,
+                  "topLevel": False},
+        "call": {
+            "opcode": "procedures_call", "next": None, "parent": "hat",
+            "inputs": {"custom_block": [1, "call_proto"], "a": [1, [4, "2"]], "b": [1, [4, "3"]]},
+            "fields": {}, "shadow": False, "topLevel": False,
+        },
+        "call_proto": {
+            "opcode": "procedures_prototype", "next": None, "parent": "call",
+            "inputs": {}, "fields": {}, "shadow": True, "topLevel": False,
+            "mutation": call_mutation,
+        },
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"total": ["total", 0]})
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert float(engine.project.sprites[0].variables["total"][1]) == 5

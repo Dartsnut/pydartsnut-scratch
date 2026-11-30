@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 class Frame:
     """One cursor into a block sequence; a loop frame re-enters its body."""
 
-    __slots__ = ("block_id", "body", "count", "loop_block")
+    __slots__ = ("block_id", "body", "count", "env", "loop_block")
 
     def __init__(
         self,
@@ -46,6 +46,9 @@ class Frame:
     ) -> None:
         self.block_id = block_id
         self.loop_block = loop_block
+        # A custom block's frame carries its argument values; argument
+        # reporters read the innermost frame that has them.
+        self.env: dict[str, object] | None = None
         self.body = body
         self.count = count
 
@@ -110,6 +113,7 @@ class Thread:
         )
 
     def step(self) -> None:
+        self.engine.active_thread = self
         while self.frames:
             frame = self.frames[-1]
             block_id = frame.block_id
@@ -150,6 +154,8 @@ class Engine:
         self._mouse_down = False
         # Edge state for the condition-polled hats (timer, touching a sprite).
         self._hat_state: dict[tuple[str, str], bool] = {}
+        # The thread currently running, so a reporter can reach its frames.
+        self.active_thread: Thread | None = None
         self._frame: bytes | None = None
         self.backdrop_generation = 0
         self.counter = 0

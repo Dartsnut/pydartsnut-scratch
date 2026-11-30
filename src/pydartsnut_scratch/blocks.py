@@ -1124,6 +1124,75 @@ def setdragmode(engine, thread, block_id, block) -> bool:
     return False
 
 
+# --- custom blocks -----------------------------------------------------------
+
+
+def _mutation(target, block: dict) -> dict:
+    entry = block.get("inputs", {}).get("custom_block")
+    if not entry or len(entry) < 2 or not isinstance(entry[1], str):
+        return {}
+    prototype = target.blocks.get(entry[1]) or {}
+    return prototype.get("mutation") or {}
+
+
+def _argument_ids(mutation: dict) -> list[str]:
+    import json
+
+    raw = mutation.get("argumentids") or "[]"
+    try:
+        ids = json.loads(raw) if isinstance(raw, str) else list(raw)
+    except ValueError:
+        return []
+    return [str(value) for value in ids]
+
+
+def _definition_for(target, proccode: str) -> dict | None:
+    for block in target.blocks.values():
+        if block.get("opcode") != "procedures_definition":
+            continue
+        if _mutation(target, block).get("proccode") == proccode:
+            return block
+    return None
+
+
+def procedures_definition(engine, thread, block_id, block) -> bool:
+    return False  # a definition only runs when a call runs it
+
+
+def procedures_call(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    mutation = _mutation(target, block)
+    proccode = values.to_string(mutation.get("proccode"))
+    definition = _definition_for(target, proccode)
+    if definition is None:
+        engine.warn(f"custom block has no definition: {proccode}")
+        return False
+    frame = thread.frame(definition.get("next"))
+    frame.env = {
+        argument: _value(engine, thread, block, argument, "")
+        for argument in _argument_ids(mutation)
+    }
+    thread.frames.append(frame)
+    return False
+
+
+def argument(engine, target, block) -> object:
+    thread = engine.active_thread
+    if thread is None:
+        return ""
+    field = block.get("fields", {}).get("VALUE")
+    name = values.to_string(field[0]) if field else ""
+    for frame in reversed(thread.frames):
+        if not frame.env:
+            continue
+        if name in frame.env:
+            return frame.env[name]
+        for key, value in frame.env.items():
+            if key.lower() == name.lower():
+                return value
+    return ""
+
+
 def variable(engine, target, block) -> object:
     entry = find_variable(engine, target, block)
     return entry[1] if entry is not None else 0
@@ -1245,6 +1314,8 @@ BLOCKS = {
     "pen_changePenHueBy": changepenpenhueby,
     "pen_setPenShadeToNumber": setpenshadeto,
     "pen_changePenShadeBy": changepenshadeby,
+    "procedures_definition": procedures_definition,
+    "procedures_call": procedures_call,
     "data_setvariableto": setvariableto,
     "data_changevariableby": changevariableby,
     "data_showvariable": showvariable,
@@ -1262,6 +1333,8 @@ REPORTERS = {
     "motion_xposition": lambda engine, target, block: target.x,
     "motion_yposition": lambda engine, target, block: target.y,
     "motion_direction": lambda engine, target, block: target.direction,
+    "argument_reporter_string_number": argument,
+    "argument_reporter_boolean": argument,
     "control_get_counter": lambda engine, target, block: engine.counter,
     "sound_volume": lambda engine, target, block: engine.sound_volume,
     "sound_sounds_menu": lambda engine, target, block: _menu_field(block, "SOUND_MENU"),
