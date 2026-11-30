@@ -37,7 +37,6 @@ looks_goforwardbackwardlayers
 looks_gotofrontback
 looks_hide
 looks_nextbackdrop
-looks_sayforsecs
 looks_setsizeto
 looks_show
 looks_size
@@ -49,7 +48,6 @@ motion_changeyby
 motion_glidesecstoxy
 motion_glideto
 motion_goto
-motion_ifonedgebounce
 motion_pointtowards
 motion_setrotationstyle
 motion_setx

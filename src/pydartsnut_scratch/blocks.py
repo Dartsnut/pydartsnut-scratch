@@ -11,7 +11,7 @@ import math
 
 from . import values
 from .inputs import key_pressed
-from .renderer import sprite_bounds, touching_edge
+from .renderer import STAGE_UNITS_X, STAGE_UNITS_Y, sprite_bounds, touching_edge
 
 # --- input helpers -----------------------------------------------------------
 
@@ -70,6 +70,39 @@ def pointindirection(engine, thread, block_id, block) -> bool:
     return False
 
 
+def ifonedgebounce(engine, thread, block_id, block) -> bool:
+    """Reflect off the stage edge, moving back inside first.
+
+    The correction keeps the next tick from bouncing again on the same edge:
+    without it a sprite pushed past the boundary oscillates in place.
+    """
+    target = thread.target
+    if not touching_edge(target):
+        return False
+    left, bottom, right, top = sprite_bounds(target) or (0, 0, 0, 0)
+    hit_side = left < -STAGE_UNITS_X or right > STAGE_UNITS_X
+    hit_vertical = bottom < -STAGE_UNITS_Y or top > STAGE_UNITS_Y
+    if left < -STAGE_UNITS_X:
+        target.x += -STAGE_UNITS_X - left
+    elif right > STAGE_UNITS_X:
+        target.x -= right - STAGE_UNITS_X
+    if bottom < -STAGE_UNITS_Y:
+        target.y += -STAGE_UNITS_Y - bottom
+    elif top > STAGE_UNITS_Y:
+        target.y -= top - STAGE_UNITS_Y
+    direction = target.direction
+    if hit_side:
+        direction = -direction
+    if hit_vertical:
+        direction = 180.0 - direction
+    if target.rotation_style == "left-right":
+        # The style only ever faces left or right, so vertical reflection has no
+        # visual meaning there.
+        direction = 90.0 if math.cos(math.radians(direction)) >= 0 else -90.0
+    target.direction = _wrap_direction(direction)
+    return False
+
+
 # --- looks -------------------------------------------------------------------
 
 
@@ -110,6 +143,23 @@ def nextcostume(engine, thread, block_id, block) -> bool:
 def say(engine, thread, block_id, block) -> bool:
     thread.target.bubble = values.to_string(_value(engine, thread, block, "MESSAGE", ""))
     return False
+
+
+def sayforsecs(engine, thread, block_id, block) -> bool:
+    """Show the balloon, yield for the duration, then clear it.
+
+    Clearing belongs to the resume, not to a following block: the thread is
+    asleep while the balloon is up, so nothing else could take it down.
+    """
+    target = thread.target
+    target.bubble = values.to_string(_value(engine, thread, block, "MESSAGE", ""))
+    seconds = _number(engine, thread, block, "SECS")
+    if seconds <= 0:
+        target.bubble = ""
+        return False
+    thread.sleep_until = engine.time + seconds
+    thread.on_resume.append(lambda: setattr(target, "bubble", ""))
+    return True
 
 
 def seteffect(engine, thread, block_id, block) -> bool:
@@ -291,9 +341,11 @@ BLOCKS = {
     "motion_turnright": turnright,
     "motion_turnleft": turnleft,
     "motion_pointindirection": pointindirection,
+    "motion_ifonedgebounce": ifonedgebounce,
     "looks_switchcostumeto": switchcostume,
     "looks_nextcostume": nextcostume,
     "looks_say": say,
+    "looks_sayforsecs": sayforsecs,
     "looks_think": say,  # same balloon; the tracer does not distinguish think
     "looks_seteffectto": seteffect,
     "event_broadcast": broadcast,

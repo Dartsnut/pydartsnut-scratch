@@ -45,13 +45,16 @@ class Frame:
 
 
 class Thread:
-    __slots__ = ("done", "engine", "frames", "sleep_until", "target")
+    __slots__ = ("done", "engine", "frames", "on_resume", "sleep_until", "target")
 
     def __init__(self, engine: Engine, target: Target, block_id: str | None) -> None:
         self.engine = engine
         self.target = target
         self.frames = [Frame(block_id)]
         self.sleep_until = 0.0
+        # Work a block must do when its sleep ends, before the next block runs:
+        # `say for secs` clears its balloon this way.
+        self.on_resume: list = []
         self.done = block_id is None
 
     def frame(self, block_id: str) -> Frame:
@@ -133,6 +136,9 @@ class Engine:
         self._poll_hats()
         for thread in list(self.threads):
             if thread.sleep_until <= self.time:
+                for callback in thread.on_resume:
+                    callback()
+                thread.on_resume.clear()
                 thread.step()
         self.threads = [thread for thread in self.threads if not thread.done]
 

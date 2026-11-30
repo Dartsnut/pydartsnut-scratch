@@ -44,7 +44,19 @@ def block(opcode, next=None, parent=None, inputs=None, fields=None, top=False):
     }
 
 
-def project_from_blocks(tmp_path: Path, blocks: dict, name: str = "Tester") -> Engine:
+BALL_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="20" height="20">
+  <rect x="0" y="0" width="20" height="20" fill="#3366cc"/>
+</svg>"""
+
+
+def project_from_blocks(
+    tmp_path: Path, blocks: dict, name: str = "Tester", costume: bool = False
+) -> Engine:
+    costumes = (
+        [{"name": "ball", "md5ext": "ball.svg", "rotationCenterX": 10, "rotationCenterY": 10}]
+        if costume
+        else []
+    )
     project = {
         "targets": [
             {
@@ -61,7 +73,7 @@ def project_from_blocks(tmp_path: Path, blocks: dict, name: str = "Tester") -> E
                 "name": name,
                 "variables": {},
                 "blocks": blocks,
-                "costumes": [],
+                "costumes": costumes,
                 "currentCostume": 0,
                 "layerOrder": 1,
                 "x": 0,
@@ -72,6 +84,8 @@ def project_from_blocks(tmp_path: Path, blocks: dict, name: str = "Tester") -> E
     path = tmp_path / "inline.sb3"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("project.json", json.dumps(project))
+        if costume:
+            archive.writestr("ball.svg", BALL_SVG)
     return Engine(load(path), InputState())
 
 
@@ -248,3 +262,54 @@ def test_unsupported_opcode_logs_once_and_keeps_running(tmp_path, caplog):
     messages = [record.getMessage() for record in caplog.records]
     assert messages == ["unsupported opcode control_deleteallclones on Tester"]
     assert engine.project.sprites[0].x == 5  # the rest of the script still ran
+
+
+def test_say_for_secs_clears_its_balloon_when_the_wait_ends(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "speak"},
+        "speak": block(
+            "looks_sayforsecs",
+            parent="hat",
+            inputs={"MESSAGE": [1, [10, "hello"]], "SECS": [1, [4, "0.5"]]},
+        ),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    assert sprite.bubble == "hello"
+    for _ in range(5):
+        engine.tick()
+    assert sprite.bubble == "hello", "the balloon must stay up while the thread sleeps"
+    for _ in range(25):
+        engine.tick()
+    assert sprite.bubble == "", "the balloon must be cleared when the wait ends"
+
+
+def test_if_on_edge_bounce_turns_back_and_stays_inside(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "bounce"},
+        "bounce": block("motion_ifonedgebounce", parent="hat"),
+    }
+    engine = project_from_blocks(tmp_path, blocks, costume=True)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()  # restores the snapshot, so move the sprite afterwards
+    sprite.direction = 90.0
+    sprite.x = 240.0  # half of the 20-unit costume already hangs past the edge
+    engine.tick()
+    assert sprite.direction == -90.0
+    assert sprite.x <= 230.0
+
+
+def test_if_on_edge_bounce_leaves_a_sprite_away_from_the_edge_alone(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "bounce"},
+        "bounce": block("motion_ifonedgebounce", parent="hat"),
+    }
+    engine = project_from_blocks(tmp_path, blocks, costume=True)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    sprite.direction = 45.0
+    sprite.x = 10.0
+    engine.tick()
+    assert (sprite.x, sprite.direction) == (10.0, 45.0)
