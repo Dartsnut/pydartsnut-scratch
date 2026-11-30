@@ -44,8 +44,21 @@ class Frame:
         self.count = count
 
 
+class Glide:
+    """A glide in progress: from where, to where, and over how long."""
+
+    __slots__ = ("start_x", "start_y", "end_x", "end_y", "started", "ends", "done")
+
+    def __init__(self, start, end, started, ends) -> None:
+        self.start_x, self.start_y = start
+        self.end_x, self.end_y = end
+        self.started = started
+        self.ends = ends
+        self.done = False
+
+
 class Thread:
-    __slots__ = ("done", "engine", "frames", "on_resume", "sleep_until", "target")
+    __slots__ = ("done", "engine", "frames", "glide", "on_resume", "sleep_until", "target")
 
     def __init__(self, engine: Engine, target: Target, block_id: str | None) -> None:
         self.engine = engine
@@ -55,6 +68,9 @@ class Thread:
         # Work a block must do when its sleep ends, before the next block runs:
         # `say for secs` clears its balloon this way.
         self.on_resume: list = []
+        # Set by a glide block: the interpolation belongs to the tick loop, not
+        # to the block, so a sleeping thread still moves.
+        self.glide: Glide | None = None
         self.done = block_id is None
 
     def frame(self, block_id: str) -> Frame:
@@ -139,8 +155,23 @@ class Engine:
                 for callback in thread.on_resume:
                     callback()
                 thread.on_resume.clear()
+                self._advance_glide(thread)
                 thread.step()
         self.threads = [thread for thread in self.threads if not thread.done]
+
+    def _advance_glide(self, thread: Thread) -> None:
+        glide = thread.glide
+        if glide is None or glide.done:
+            return
+        span = glide.ends - glide.started
+        if span <= 0 or self.time >= glide.ends:
+            thread.target.x = glide.end_x
+            thread.target.y = glide.end_y
+            glide.done = True
+            return
+        fraction = (self.time - glide.started) / span
+        thread.target.x = glide.start_x + (glide.end_x - glide.start_x) * fraction
+        thread.target.y = glide.start_y + (glide.end_y - glide.start_y) * fraction
 
     # --- hats ------------------------------------------------------------
 

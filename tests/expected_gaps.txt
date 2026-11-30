@@ -43,15 +43,6 @@ looks_size
 looks_switchbackdropto
 looks_switchbackdroptoandwait
 looks_thinkforsecs
-motion_changexby
-motion_changeyby
-motion_glidesecstoxy
-motion_glideto
-motion_goto
-motion_pointtowards
-motion_setrotationstyle
-motion_setx
-motion_sety
 operator_contains
 operator_join
 operator_length

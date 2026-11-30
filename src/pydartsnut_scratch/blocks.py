@@ -53,6 +53,95 @@ def gotoxy(engine, thread, block_id, block) -> bool:
     return False
 
 
+def changexby(engine, thread, block_id, block) -> bool:
+    thread.target.x += _number(engine, thread, block, "DX")
+    return False
+
+
+def changeyby(engine, thread, block_id, block) -> bool:
+    thread.target.y += _number(engine, thread, block, "DY")
+    return False
+
+
+def setx(engine, thread, block_id, block) -> bool:
+    thread.target.x = _number(engine, thread, block, "X")
+    return False
+
+
+def sety(engine, thread, block_id, block) -> bool:
+    thread.target.y = _number(engine, thread, block, "Y")
+    return False
+
+
+def _sprite_position(engine, thread, block, name: str) -> tuple[float, float] | None:
+    """Where a `go to`/`glide to` target sits: a sprite by name, or the pointer."""
+    wanted = values.to_string(_value(engine, thread, block, name, ""))
+    if wanted in ("_mouse_", "mouse-pointer"):
+        return engine.inputs.pointer
+    for target in engine.project.targets():
+        if target.name == wanted:
+            return target.x, target.y
+    return None
+
+
+def goto(engine, thread, block_id, block) -> bool:
+    position = _sprite_position(engine, thread, block, "TO")
+    if position is not None:
+        thread.target.x, thread.target.y = position
+    return False
+
+
+def glidesecstoxy(engine, thread, block_id, block) -> bool:
+    seconds = max(_number(engine, thread, block, "SECS"), 0.0)
+    end = (_number(engine, thread, block, "X"), _number(engine, thread, block, "Y"))
+    return _glide(engine, thread, block_id, seconds, end)
+
+
+def glideto(engine, thread, block_id, block) -> bool:
+    end = _sprite_position(engine, thread, block, "TO")
+    if end is None:
+        return False
+    seconds = max(_number(engine, thread, block, "SECS"), 0.0)
+    return _glide(engine, thread, block_id, seconds, end)
+
+
+def _glide(engine, thread, block_id, seconds: float, end: tuple[float, float]) -> bool:
+    from .runtime import Glide
+
+    glide = thread.glide
+    if glide is None:
+        if seconds <= 0:
+            thread.target.x, thread.target.y = end
+            return False
+        thread.glide = Glide(
+            (thread.target.x, thread.target.y), end, engine.time, engine.time + seconds
+        )
+        glide = thread.glide
+    if glide.done:
+        thread.glide = None
+        return False
+    thread.rewind(block_id)
+    return True
+
+
+def pointtowards(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    position = _sprite_position(engine, thread, block, "TOWARDS")
+    if position is None:
+        return False
+    dx = position[0] - target.x
+    dy = position[1] - target.y
+    # Scratch measures direction clockwise from straight up.
+    target.direction = _wrap_direction(90.0 - math.degrees(math.atan2(dy, dx)))
+    return False
+
+
+def setrotationstyle(engine, thread, block_id, block) -> bool:
+    style = values.to_string(_value(engine, thread, block, "STYLE", "all around"))
+    thread.target.rotation_style = style
+    return False
+
+
 def turnright(engine, thread, block_id, block) -> bool:
     target = thread.target
     target.direction = _wrap_direction(target.direction + _number(engine, thread, block, "DEGREES"))
@@ -337,6 +426,15 @@ def operator_not(engine, target, block) -> bool:
 
 BLOCKS = {
     "motion_movesteps": movesteps,
+    "motion_changexby": changexby,
+    "motion_changeyby": changeyby,
+    "motion_setx": setx,
+    "motion_sety": sety,
+    "motion_goto": goto,
+    "motion_glidesecstoxy": glidesecstoxy,
+    "motion_glideto": glideto,
+    "motion_pointtowards": pointtowards,
+    "motion_setrotationstyle": setrotationstyle,
     "motion_gotoxy": gotoxy,
     "motion_turnright": turnright,
     "motion_turnleft": turnleft,

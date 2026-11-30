@@ -313,3 +313,55 @@ def test_if_on_edge_bounce_leaves_a_sprite_away_from_the_edge_alone(tmp_path):
     sprite.x = 10.0
     engine.tick()
     assert (sprite.x, sprite.direction) == (10.0, 45.0)
+
+
+def test_glide_lands_where_it_says_and_resumes_afterwards(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "glide"},
+        "glide": block(
+            "motion_glidesecstoxy",
+            next="mark",
+            parent="hat",
+            inputs={"SECS": [1, [4, "0.5"]], "X": [1, [4, "100"]], "Y": [1, [4, "40"]]},
+        ),
+        "mark": block("data_setvariableto", parent="glide",
+                      inputs={"VALUE": [1, [10, "done"]]},
+                      fields={"VARIABLE": ["score", "score"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert 0.0 < sprite.x < 100.0, "a glide moves part of the way, not all at once"
+    for _ in range(40):
+        engine.tick()
+    assert (sprite.x, sprite.y) == (100.0, 40.0)
+    assert engine.project.stage.variables["score"][1] == "done", "the thread resumed after the glide"
+
+
+def test_point_towards_measures_clockwise_from_up(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "aim"},
+        "aim": block("motion_pointtowards", parent="hat", inputs={"TOWARDS": [1, [10, "_mouse_"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.inputs.pointer = (100.0, 0.0)  # straight to the sprite's right
+    engine.green_flag()
+    engine.tick()
+    assert sprite.direction == 90.0
+
+
+def test_position_setters_and_changers_agree(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "move_x"},
+        "move_x": block("motion_changexby", next="set_y", parent="hat", inputs={"DX": [1, [4, "15"]]}),
+        "set_y": block("motion_sety", parent="move_x", inputs={"Y": [1, [4, "-30"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert (sprite.x, sprite.y) == (15.0, -30.0)
