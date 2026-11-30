@@ -401,7 +401,8 @@ class Engine:
             return default
         kind = entry[0] if isinstance(entry, list) else None
         if kind == 1:
-            return _primitive(entry[1], default)
+            # Usually a literal, but a menu block can be referenced by id here.
+            return self._resolve(target, entry[1], default)
         if kind == 12:
             # A variable dropped straight into a slot: [12, name, id].
             return self._variable_value(target, entry[1], default)

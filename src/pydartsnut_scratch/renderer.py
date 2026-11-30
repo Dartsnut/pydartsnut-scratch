@@ -80,7 +80,7 @@ def panel_to_stage(px: float, py: float) -> tuple[float, float]:
 def sprite_bounds(sprite: Target) -> tuple[float, float, float, float] | None:
     """Axis-aligned stage-unit box of a sprite, with rotation folded in."""
     costume = sprite.costume
-    if costume is None:
+    if costume is None or costume.empty:
         return None
     scale = sprite.size / 100.0
     half_w = costume.image.width() / costume.resolution * scale / 2
@@ -258,7 +258,7 @@ class Renderer:
 
     def _draw_sprite(self, canvas: skia.Canvas, sprite: Target) -> None:
         costume = sprite.costume
-        if costume is None or not sprite.visible:
+        if costume is None or costume.empty or not sprite.visible:
             return
         effects = sprite.effects
         ghost = effects.get("ghost", 0.0)

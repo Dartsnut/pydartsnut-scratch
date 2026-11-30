@@ -1093,3 +1093,48 @@ def test_custom_blocks_receive_arguments_and_can_recurse(tmp_path):
     engine.tick()
     engine.tick()
     assert float(engine.project.sprites[0].variables["total"][1]) == 5
+
+
+BLANK_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="0" height="0" viewBox="0,0,0,0"><g fill="none"/></svg>"""
+
+
+def test_a_blank_costume_loads_and_draws_nothing(tmp_path):
+    from pydartsnut_scratch import costume as costume_module
+    from pydartsnut_scratch.project import Target
+
+    blank = costume_module.load_costume(
+        {"name": "blank", "md5ext": "blank.svg", "rotationCenterX": 0, "rotationCenterY": 0},
+        {"blank.svg": BLANK_SVG},
+    )
+    assert blank.empty
+    from pydartsnut_scratch.renderer import sprite_bounds
+
+    sprite = Target("blank", costumes=[blank])
+    assert sprite_bounds(sprite) is None, "an empty costume has nothing to collide with"
+
+
+def test_a_costume_menu_block_resolves_to_its_choice(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "switch"},
+        "switch": block("looks_switchcostumeto", parent="hat",
+                        inputs={"COSTUME": [1, "menu"]}),
+        "menu": {
+            "opcode": "looks_costume", "next": None, "parent": "switch",
+            "inputs": {}, "fields": {"COSTUME": ["third", None]},
+            "shadow": True, "topLevel": False,
+        },
+    }
+    engine = project_from_blocks(tmp_path, blocks, costume=True)
+    sprite = engine.project.sprites[0]
+    from pydartsnut_scratch.project import Costume
+    from pydartsnut_scratch.renderer import sprite_bounds
+
+    extra = [
+        Costume(name, sprite.costumes[0].image, 1.0, (10.0, 10.0)) for name in ("second", "third")
+    ]
+    sprite.costumes = [sprite.costumes[0], *extra]
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert sprite.costume.name == "third", "the menu's field is the costume that was chosen"
+    assert sprite_bounds(sprite) is not None

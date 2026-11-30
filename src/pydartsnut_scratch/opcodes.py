@@ -72,7 +72,29 @@ HAT_OPCODES = frozenset(
 
 DEFINITION_OPCODES = frozenset({"procedures_definition"})
 
-SUPPORTED = CORE_OPCODES | PEN_OPCODES | HAT_OPCODES | DEFINITION_OPCODES
+# The picker blocks. In a saved project they are shadow blocks with a single
+# field, referenced by id from the block that uses them, so a project that
+# switches to a named costume never carries the name inline. They are part of
+# the vocabulary because a parent that cannot resolve one silently falls back to
+# its default — the wrong costume, the wrong key.
+MENU_OPCODES = frozenset(
+    {
+        "control_create_clone_of_menu",
+        "event_broadcast_menu",
+        "looks_backdrops",
+        "looks_costume",
+        "motion_glideto_menu",
+        "motion_goto_menu",
+        "motion_pointtowards_menu",
+        "pen_menu_colorParam",
+        "sensing_distancetomenu",
+        "sensing_keyoptions",
+        "sensing_of_object_menu",
+        "sensing_touchingobjectmenu",
+    }
+)
+
+SUPPORTED = CORE_OPCODES | PEN_OPCODES | HAT_OPCODES | DEFINITION_OPCODES | MENU_OPCODES
 
 
 def implemented() -> frozenset[str]:

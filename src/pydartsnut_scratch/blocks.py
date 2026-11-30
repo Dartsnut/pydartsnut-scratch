@@ -1018,6 +1018,15 @@ def _menu_field(block: dict, name: str) -> str:
     return values.to_string(field[0]) if field else ""
 
 
+def menu(value_name: str):
+    """One picker block: the field it carries is the value a slot reads."""
+
+    def read(engine, target, block):
+        return _menu_field(block, value_name)
+
+    return read
+
+
 # --- pen ---------------------------------------------------------------------
 
 
@@ -1337,9 +1346,21 @@ REPORTERS = {
     "argument_reporter_boolean": argument,
     "control_get_counter": lambda engine, target, block: engine.counter,
     "sound_volume": lambda engine, target, block: engine.sound_volume,
-    "sound_sounds_menu": lambda engine, target, block: _menu_field(block, "SOUND_MENU"),
-    "sound_beats_menu": lambda engine, target, block: _menu_field(block, "BEATS"),
-    "sound_effects_menu": lambda engine, target, block: _menu_field(block, "EFFECT"),
+    "sound_sounds_menu": menu("SOUND_MENU"),
+    "sound_beats_menu": menu("BEATS"),
+    "sound_effects_menu": menu("EFFECT"),
+    "motion_goto_menu": menu("TO"),
+    "motion_glideto_menu": menu("TO"),
+    "motion_pointtowards_menu": menu("TOWARDS"),
+    "looks_costume": menu("COSTUME"),
+    "looks_backdrops": menu("BACKDROP"),
+    "event_broadcast_menu": menu("BROADCAST_OPTION"),
+    "control_create_clone_of_menu": menu("CLONE_OPTION"),
+    "sensing_touchingobjectmenu": menu("TOUCHINGOBJECTMENU"),
+    "sensing_distancetomenu": menu("DISTANCETOMENU"),
+    "sensing_keyoptions": menu("KEY_OPTION"),
+    "sensing_of_object_menu": menu("OBJECT"),
+    "pen_menu_colorParam": menu("COLOR_PARAM"),
     "sensing_mousex": lambda engine, target, block: (
         engine.inputs.pointer[0] if engine.inputs.pointer else 0
     ),
