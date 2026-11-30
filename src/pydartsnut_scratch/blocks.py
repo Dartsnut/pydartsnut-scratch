@@ -39,6 +39,11 @@ def _choice(engine, thread, block: dict, name: str, default: object = "") -> str
     return values.to_string(_value(engine, thread, block, name, default)).strip().lower()
 
 
+# A `run without screen refresh` body still has to end somewhere; this is how
+# many blocks it may run in one tick before the next tick takes over.
+ALL_AT_ONCE_BUDGET = 100_000
+
+
 def _wrap_direction(degrees: float) -> float:
     return ((degrees + 179.0) % 360.0) - 179.0
 
@@ -408,6 +413,123 @@ def wait_until(engine, thread, block_id, block) -> bool:
     return True
 
 
+def repeat_until(engine, thread, block_id, block) -> bool:
+    """Run the body, then re-enter this block; the condition decides when to stop."""
+    if values.to_boolean(_value(engine, thread, block, "CONDITION", False)):
+        return False
+    body = substack(block)
+    thread.rewind(block_id)
+    if body:
+        thread.frames.append(thread.frame(body))
+    return True
+
+
+def while_(engine, thread, block_id, block) -> bool:
+    """Scratch 2's `while`: the body repeats while the condition stays true."""
+    if not values.to_boolean(_value(engine, thread, block, "CONDITION", False)):
+        return False
+    body = substack(block)
+    thread.rewind(block_id)
+    if body:
+        thread.frames.append(thread.frame(body))
+    return True
+
+
+def all_at_once(engine, thread, block_id, block) -> bool:
+    """Run the body without yielding to the frame loop.
+
+    A `wait` inside still gives up the tick — it sets `sleep_until`, and the
+    budget below is what stops a runaway loop from freezing the engine.
+    """
+    body = substack(block)
+    if not body:
+        return False
+    depth = len(thread.frames)
+    thread.frames.append(thread.frame(body))
+    for _ in range(ALL_AT_ONCE_BUDGET):
+        if len(thread.frames) <= depth or thread.done:
+            break
+        thread.step()
+        if thread.sleep_until > engine.time:
+            break
+    return True
+
+
+def for_each(engine, thread, block_id, block) -> bool:
+    """Scratch 2's `for each`: the variable counts 1..VALUE, body runs each tick."""
+    limit = _number(engine, thread, block, "VALUE")
+    index = thread.counters.get(block_id, 0) + 1
+    if index > limit:
+        thread.counters.pop(block_id, None)
+        return False
+    thread.counters[block_id] = index
+    variable = find_variable(engine, thread.target, block)
+    if variable is not None:
+        variable[1] = index
+    body = substack(block)
+    thread.rewind(block_id)
+    if body:
+        thread.frames.append(thread.frame(body))
+    return True
+
+
+def stop(engine, thread, block_id, block) -> bool:
+    option = _choice(engine, thread, block, "STOP_OPTION", "all")
+    if option == "all":
+        engine.stop()
+        return True
+    if option == "this script":
+        thread.frames.clear()
+        thread.done = True
+        return True
+    engine.threads = [
+        other
+        for other in engine.threads
+        if other is thread or other.target is not thread.target
+    ]
+    return False
+
+
+def create_clone_of(engine, thread, block_id, block) -> bool:
+    wanted = _choice(engine, thread, block, "CLONE_OPTION", "_myself_")
+    source = thread.target
+    if wanted not in ("_myself_", "myself"):
+        source = next(
+            (
+                target
+                for target in engine.project.sprites
+                if target.name.lower() == wanted and not target.is_clone
+            ),
+            None,
+        )
+    if source is None or source.is_stage:
+        return False
+    clone = engine.project.spawn_clone(source)
+    if clone is not None:
+        engine.start_clone_hats(clone)
+    return False
+
+
+def delete_this_clone(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    if target.is_clone:
+        engine.delete_clone(target)
+        thread.frames.clear()
+        thread.done = True
+        return True
+    return False
+
+
+def clear_counter(engine, thread, block_id, block) -> bool:
+    engine.counter = 0
+    return False
+
+
+def incr_counter(engine, thread, block_id, block) -> bool:
+    engine.counter += 1
+    return False
+
+
 def _run_substack(engine, thread, block, name: str = "SUBSTACK") -> bool:
     head = substack(block, name)
     if head:
@@ -579,6 +701,15 @@ BLOCKS = {
     "control_wait_until": wait_until,
     "control_if": if_,
     "control_if_else": if_else,
+    "control_repeat_until": repeat_until,
+    "control_while": while_,
+    "control_all_at_once": all_at_once,
+    "control_for_each": for_each,
+    "control_stop": stop,
+    "control_create_clone_of": create_clone_of,
+    "control_delete_this_clone": delete_this_clone,
+    "control_clear_counter": clear_counter,
+    "control_incr_counter": incr_counter,
     "data_setvariableto": setvariableto,
     "data_changevariableby": changevariableby,
     "data_showvariable": showvariable,
@@ -588,6 +719,7 @@ REPORTERS = {
     "motion_xposition": lambda engine, target, block: target.x,
     "motion_yposition": lambda engine, target, block: target.y,
     "motion_direction": lambda engine, target, block: target.direction,
+    "control_get_counter": lambda engine, target, block: engine.counter,
     "looks_size": lambda engine, target, block: target.size,
     "looks_backdropnumbername": lambda engine, target, block: (
         engine.project.stage.current_costume + 1

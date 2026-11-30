@@ -14,6 +14,9 @@ class ProjectError(Exception):
     """A project that cannot be opened; the message is shown to the user."""
 
 
+CLONE_LIMIT = 300
+
+
 @dataclass
 class Target:
     name: str
@@ -31,6 +34,8 @@ class Target:
     variables: dict[str, list] = field(default_factory=dict)
     bubble: str = ""
     effects: dict[str, float] = field(default_factory=dict)
+    is_clone: bool = False
+    original: Target | None = None
     _saved: tuple | None = None
 
     @property
@@ -78,6 +83,42 @@ class Project:
 
     def targets(self) -> list[Target]:
         return [self.stage, *self.sprites]
+
+    def spawn_clone(self, source: Target) -> Target | None:
+        """A clone inherits its original's state and shares its scripts.
+
+        Scratch caps clones at 300 across the project; past that `create clone`
+        does nothing rather than dropping a random one.
+        """
+        if source.is_stage or sum(sprite.is_clone for sprite in self.sprites) >= CLONE_LIMIT:
+            return None
+        clone = Target(
+            name=source.name,
+            x=source.x,
+            y=source.y,
+            direction=source.direction,
+            size=source.size,
+            visible=source.visible,
+            rotation_style=source.rotation_style,
+            current_costume=source.current_costume,
+            layer_order=source.layer_order,
+            costumes=source.costumes,
+            blocks=source.blocks,
+            variables={key: [entry[0], entry[1]] for key, entry in source.variables.items()},
+            effects=dict(source.effects),
+            is_clone=True,
+            original=source,
+        )
+        index = self.sprites.index(source) if source in self.sprites else len(self.sprites)
+        self.sprites.insert(index + 1, clone)
+        return clone
+
+    def remove_clone(self, target: Target) -> None:
+        if target in self.sprites:
+            self.sprites.remove(target)
+
+    def clear_clones(self) -> None:
+        self.sprites = [sprite for sprite in self.sprites if not sprite.is_clone]
 
 
 def load(path: str | Path) -> Project:

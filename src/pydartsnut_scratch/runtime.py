@@ -19,6 +19,8 @@ HATS = frozenset(
         "event_whenkeypressed",
         "event_whenbroadcastreceived",
         "event_whenthisspriteclicked",
+        "control_start_as_clone",
+        "event_whenbackdropswitchesto",
     }
 )
 
@@ -65,6 +67,7 @@ class Thread:
         "glide",
         "on_resume",
         "sleep_until",
+        "counters",
         "target",
         "waiter",
         "waiting_on",
@@ -87,6 +90,8 @@ class Thread:
         # The `and wait` block that is holding this thread, so its second entry
         # knows the wait is over instead of starting the broadcast again.
         self.waiter: str | None = None
+        # `for each` keeps its iteration count here, keyed by its block id.
+        self.counters: dict[str, int] = {}
         self.done = block_id is None
 
     def frame(self, block_id: str) -> Frame:
@@ -141,6 +146,7 @@ class Engine:
         self._mouse_down = False
         self._frame: bytes | None = None
         self.backdrop_generation = 0
+        self.counter = 0
 
     # --- control ---------------------------------------------------------
 
@@ -148,12 +154,14 @@ class Engine:
         self.stopped = False
         for target in self.project.targets():
             target.restore()
+        self.project.clear_clones()
         self.threads.clear()
         self._start_hats("event_whenflagclicked")
 
     def stop(self) -> None:
         self.stopped = True
         self.threads.clear()
+        self.project.clear_clones()
 
     def tick(self, dt: float = TICK) -> bytes:
         self.step(dt)
@@ -218,6 +226,13 @@ class Engine:
             return bool(field) and to_string(field[0]).strip().lower() == wanted
 
         return self._start_hats("event_whenbroadcastreceived", match)
+
+    def start_clone_hats(self, clone) -> list[Thread]:
+        return self._start_hats("control_start_as_clone", targets=[clone])
+
+    def delete_clone(self, clone) -> None:
+        self.project.remove_clone(clone)
+        self.threads = [thread for thread in self.threads if thread.target is not clone]
 
     def switch_backdrop(self, choice: object) -> list[Thread]:
         """Point the stage at a costume, then fire the backdrop hats it wakes."""
@@ -294,13 +309,32 @@ class Engine:
         kind = entry[0] if isinstance(entry, list) else None
         if kind == 1:
             return _primitive(entry[1], default)
+        if kind == 12:
+            # A variable dropped straight into a slot: [12, name, id].
+            return self._variable_value(target, entry[1], default)
         if len(entry) < 2:
             return default
-        main = entry[1]
-        value = _primitive(main, None) if not isinstance(main, str) else self.evaluate(target, main)
+        value = self._resolve(target, entry[1], None)
         if kind == 3 and (value is None or value == ""):
-            return _primitive(entry[2], default) if len(entry) > 2 else default
+            return self._resolve(target, entry[2], None) if len(entry) > 2 else default
         return default if value is None else value
+
+    def _resolve(self, target: Target, entry, default):
+        """One slot's value: a block id, a literal, or a variable shorthand."""
+        if isinstance(entry, str):
+            return self.evaluate(target, entry)
+        if not isinstance(entry, list):
+            return default if entry is None else entry
+        if entry[0] == 12:
+            return self._variable_value(target, entry[1], default)
+        return entry[1] if len(entry) > 1 else default
+
+    def _variable_value(self, target: Target, name: str, default):
+        for holder in (target, self.project.stage):
+            for key, value in holder.variables.items():
+                if key == name or value[0] == name:
+                    return value[1]
+        return default
 
     def warn(self, message: str) -> None:
         if message in self._warned:

@@ -523,3 +523,184 @@ def test_switch_backdrop_and_wait_holds_until_its_hat_finishes(tmp_path):
         engine.tick()
     assert stage.variables["score"][1] == "night", "the hat finished"
     assert sprite.variables["after"][1] == "after", "and wait released"
+
+
+def test_repeat_until_stops_on_its_condition(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "loop"},
+        "loop": block("control_repeat_until", next="after", parent="hat",
+                      inputs={"CONDITION": [2, "enough"]}),
+        "bump": block("data_changevariableby", parent="loop",
+                      inputs={"VALUE": [1, [4, "1"]]},
+                      fields={"VARIABLE": ["count", "count"]}),
+    }
+    blocks["loop"]["inputs"]["SUBSTACK"] = [2, "bump"]
+    blocks["enough"] = block("operator_gt", parent="loop",
+                             inputs={"OPERAND1": [3, [12, "count", "count"], [4, "0"]],
+                                     "OPERAND2": [1, [4, "3"]]})
+    engine = project_from_blocks(
+        tmp_path, blocks, variables={"count": ["count", 0], "done": ["done", 0]}
+    )
+    engine.green_flag()
+    for _ in range(10):
+        engine.tick()
+    sprite = engine.project.sprites[0]
+    assert sprite.variables["count"][1] != 0, "the body ran at least once"
+    assert sprite.variables["count"][1] == 4, "the body ran until the condition held"
+
+
+def test_clones_inherit_state_run_their_own_hats_and_die_on_stop(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "clone"},
+        "clone": block("control_create_clone_of", parent="hat",
+                       inputs={"CLONE_OPTION": [1, [11, "_myself_"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    sprite.blocks["as_clone"] = block("data_changevariableby", top=True,
+                                      inputs={"VALUE": [1, [4, "1"]]},
+                                      fields={"VARIABLE": ["hits", "hits"]})
+    sprite.blocks["as_clone"]["opcode"] = "data_changevariableby"
+    sprite.blocks["cloned"] = {
+        **block("control_start_as_clone", top=True),
+        "opcode": "control_start_as_clone",
+        "next": "as_clone",
+    }
+    engine.green_flag()
+    sprite.variables["hits"] = ["hits", 0]
+    sprite.x = 42.0
+    for _ in range(4):
+        engine.tick()
+    assert len(engine.project.sprites) == 2, "the clone exists"
+    clone = engine.project.sprites[1]
+    assert clone.is_clone and clone.x == 42.0
+    assert clone.variables["hits"] is not sprite.variables["hits"], "variables are per clone"
+    assert clone.variables["hits"][1] == 1, "the clone's own hat ran"
+    engine.stop()
+    assert [s.name for s in engine.project.sprites] == ["Tester"], "stop clears the clones"
+
+
+def test_clones_stop_at_the_limit(tmp_path):
+    engine = project_from_blocks(tmp_path, {})
+    sprite = engine.project.sprites[0]
+    assert all(engine.project.spawn_clone(sprite) is not None for _ in range(300))
+    assert engine.project.spawn_clone(sprite) is None, "the 301st clone is refused"
+
+
+def test_stop_this_script_ends_only_the_running_one(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "die"},
+        "die": block("control_stop", parent="hat", fields={"STOP_OPTION": ["this script", None]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert engine.threads == []
+    assert engine.stopped is False, "a script stopping is not the project stopping"
+
+
+def test_counter_blocks_keep_a_running_total(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "incr"},
+        "incr": block("control_incr_counter", next="incr_2", parent="hat"),
+        "incr_2": block("control_incr_counter", parent="incr"),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert engine.counter == 2
+
+
+def test_while_repeats_while_the_condition_holds(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "loop"},
+        "loop": block("control_while", parent="hat",
+                      inputs={"CONDITION": [2, "keep"], "SUBSTACK": [2, "bump"]}),
+        "bump": block("data_changevariableby", parent="loop",
+                      inputs={"VALUE": [1, [4, "1"]]},
+                      fields={"VARIABLE": ["count", "count"]}),
+        "keep": block("operator_lt", parent="loop",
+                      inputs={"OPERAND1": [3, [12, "count", "count"], [4, "0"]],
+                              "OPERAND2": [1, [4, "3"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"count": ["count", 0]})
+    engine.green_flag()
+    for _ in range(12):
+        engine.tick()
+    assert engine.project.sprites[0].variables["count"][1] == 3
+
+
+def test_for_each_counts_its_variable_up_to_the_limit(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "each"},
+        "each": block("control_for_each", parent="hat",
+                      inputs={"VALUE": [1, [4, "3"]]},
+                      fields={"VARIABLE": ["i", "i"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"i": ["i", 0]})
+    engine.green_flag()
+    for _ in range(6):
+        engine.tick()
+    assert engine.project.sprites[0].variables["i"][1] in (3, 4)
+
+
+def test_all_at_once_runs_its_body_within_one_tick(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "quick"},
+        "quick": block("control_all_at_once", parent="hat",
+                       inputs={"SUBSTACK": [2, "loop"]}),
+        "loop": block("control_repeat", next=None, parent="quick",
+                      inputs={"TIMES": [1, [4, "50"]], "SUBSTACK": [2, "bump"]}),
+        "bump": block("data_changevariableby", parent="loop",
+                      inputs={"VALUE": [1, [4, "1"]]},
+                      fields={"VARIABLE": ["count", "count"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"count": ["count", 0]})
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert engine.project.sprites[0].variables["count"][1] == 50, "50 iterations in one tick"
+
+
+def test_stop_all_ends_every_thread_in_the_project(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "die"},
+        "die": block("control_stop", parent="hat", fields={"STOP_OPTION": ["all", None]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert engine.stopped is True
+    assert engine.threads == []
+
+
+def test_stop_other_scripts_spares_the_running_one(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "kill"},
+        "kill": block("control_stop", next="alive", parent="hat",
+                      fields={"STOP_OPTION": ["other scripts in sprite", None]}),
+        "alive": block("data_setvariableto", parent="kill",
+                       inputs={"VALUE": [1, [4, "1"]]},
+                       fields={"VARIABLE": ["alive", "alive"]}),
+        "sleeper": {
+            "opcode": "event_whenflagclicked", "next": "sleep", "parent": None,
+            "inputs": {}, "fields": {}, "shadow": False, "topLevel": True, "x": 0, "y": 0,
+        },
+        "sleep": block("control_wait", next="slain", parent="sleeper",
+                       inputs={"DURATION": [1, [4, "1"]]}),
+        "slain": block("data_setvariableto", parent="sleep",
+                       inputs={"VALUE": [1, [4, "1"]]},
+                       fields={"VARIABLE": ["slain", "slain"]}),
+    }
+    engine = project_from_blocks(
+        tmp_path, blocks, variables={"alive": ["alive", 0], "slain": ["slain", 0]}
+    )
+    engine.green_flag()
+    for _ in range(60):
+        engine.tick()
+    sprite = engine.project.sprites[0]
+    assert str(sprite.variables["alive"][1]) == "1", "the caller kept running"
+    assert str(sprite.variables["slain"][1]) == "0", "the other script was stopped"
