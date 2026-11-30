@@ -327,6 +327,15 @@ class Engine:
             return default if entry is None else entry
         if entry[0] == 12:
             return self._variable_value(target, entry[1], default)
+        if entry[0] == 13:
+            # A list dropped into a slot reads as its items joined by spaces.
+            for holder in (target, self.project.stage):
+                for key, value in holder.lists.items():
+                    if key == entry[1] or value[0] == entry[1]:
+                        return " ".join(
+                            item for item in (to_string(v) for v in value[1]) if item != ""
+                        )
+            return default
         return entry[1] if len(entry) > 1 else default
 
     def _variable_value(self, target: Target, name: str, default):

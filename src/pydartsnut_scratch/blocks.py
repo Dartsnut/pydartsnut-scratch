@@ -616,6 +616,137 @@ def showvariable(engine, thread, block_id, block) -> bool:
     return False  # variable monitors are not drawn
 
 
+def hidevariable(engine, thread, block_id, block) -> bool:
+    return False  # variable monitors are not drawn
+
+
+def find_list(engine, target, block) -> list | None:
+    field = block.get("fields", {}).get("LIST")
+    if not field:
+        return None
+    name = str(field[0])
+    list_id = str(field[1]) if len(field) > 1 and field[1] else name
+    for holder in (target, engine.project.stage):
+        if list_id in holder.lists:
+            return holder.lists[list_id]
+        for entry in holder.lists.values():
+            if entry[0] == name:
+                return entry
+    target.lists[list_id] = [name, []]
+    return target.lists[list_id]
+
+
+def _list_position(raw: object, length: int, allow_end: bool = False) -> int:
+    """Scratch's 1-based index, with the words its menus accept, as 0-based."""
+    text = values.to_string(raw).strip().lower()
+    if text == "last":
+        return max(length - 1, 0)
+    if text == "random" or text == "any":
+        if length == 0:
+            return 0
+        return values.random_int(1, length) - 1
+    index = values.to_number(raw)
+    if not math.isfinite(index):
+        return 0
+    highest = length + 1 if allow_end else length
+    return min(max(round(index) - 1, 0), max(highest - 1, 0))
+
+
+def addtolist(engine, thread, block_id, block) -> bool:
+    entry = find_list(engine, thread.target, block)
+    if entry is not None:
+        entry[1].append(_value(engine, thread, block, "ITEM", ""))
+    return False
+
+
+def deletealloflist(engine, thread, block_id, block) -> bool:
+    entry = find_list(engine, thread.target, block)
+    if entry is not None:
+        entry[1].clear()
+    return False
+
+
+def deleteoflist(engine, thread, block_id, block) -> bool:
+    entry = find_list(engine, thread.target, block)
+    if entry is not None and entry[1]:
+        items = entry[1]
+        raw = _value(engine, thread, block, "INDEX", 1)
+        if values.to_string(raw).strip().lower() == "all":
+            items.clear()
+        else:
+            position = _list_position(raw, len(items))
+            if 0 <= position < len(items):
+                del items[position]
+    return False
+
+
+def insertatlist(engine, thread, block_id, block) -> bool:
+    entry = find_list(engine, thread.target, block)
+    if entry is not None:
+        position = _list_position(_value(engine, thread, block, "INDEX", 1), len(entry[1]), True)
+        entry[1].insert(position, _value(engine, thread, block, "ITEM", ""))
+    return False
+
+
+def replaceitemoflist(engine, thread, block_id, block) -> bool:
+    entry = find_list(engine, thread.target, block)
+    if entry is not None and entry[1]:
+        position = _list_position(_value(engine, thread, block, "INDEX", 1), len(entry[1]))
+        entry[1][position] = _value(engine, thread, block, "ITEM", "")
+    return False
+
+
+def showlist(engine, thread, block_id, block) -> bool:
+    return False  # list monitors are not drawn
+
+
+def hidelist(engine, thread, block_id, block) -> bool:
+    return False
+
+
+def itemoflist(engine, target, block) -> object:
+    entry = find_list(engine, target, block)
+    if entry is None or not entry[1]:
+        return ""
+    position = _list_position(engine.input_value(target, block, "INDEX", 1), len(entry[1]))
+    return entry[1][position]
+
+
+def itemnumoflist(engine, target, block) -> object:
+    entry = find_list(engine, target, block)
+    if entry is None:
+        return 0
+    wanted = engine.input_value(target, block, "ITEM", "")
+    for index, item in enumerate(entry[1]):
+        if values.compare(item, wanted) == 0:
+            return index + 1
+    return 0
+
+
+def lengthoflist(engine, target, block) -> object:
+    entry = find_list(engine, target, block)
+    return len(entry[1]) if entry is not None else 0
+
+
+def listcontainsitem(engine, target, block) -> bool:
+    entry = find_list(engine, target, block)
+    if entry is None:
+        return False
+    wanted = engine.input_value(target, block, "ITEM", "")
+    return any(values.compare(item, wanted) == 0 for item in entry[1])
+
+
+def listcontents(engine, target, block) -> object:
+    entry = find_list(engine, target, block)
+    if entry is None:
+        return ""
+    # Scratch joins the items when the list is dropped into a slot; the spaces
+    # and empty entries are the reason this is not just `" ".join`.
+    return " ".join(
+        value for value in (values.to_string(item) for item in entry[1]) if value != ""
+    )
+
+
 def variable(engine, target, block) -> object:
     entry = find_variable(engine, target, block)
     return entry[1] if entry is not None else 0
@@ -713,6 +844,14 @@ BLOCKS = {
     "data_setvariableto": setvariableto,
     "data_changevariableby": changevariableby,
     "data_showvariable": showvariable,
+    "data_hidevariable": hidevariable,
+    "data_addtolist": addtolist,
+    "data_deletealloflist": deletealloflist,
+    "data_deleteoflist": deleteoflist,
+    "data_insertatlist": insertatlist,
+    "data_replaceitemoflist": replaceitemoflist,
+    "data_showlist": showlist,
+    "data_hidelist": hidelist,
 }
 
 REPORTERS = {
@@ -743,6 +882,11 @@ REPORTERS = {
         engine.inputs.pointer[1] if engine.inputs.pointer else 0
     ),
     "data_variable": variable,
+    "data_itemoflist": itemoflist,
+    "data_itemnumoflist": itemnumoflist,
+    "data_lengthoflist": lengthoflist,
+    "data_listcontainsitem": listcontainsitem,
+    "data_listcontents": listcontents,
     "operator_add": _binary(values.add),
     "operator_subtract": _binary(values.subtract),
     "operator_multiply": _binary(values.multiply),

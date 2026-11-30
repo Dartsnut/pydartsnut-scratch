@@ -704,3 +704,75 @@ def test_stop_other_scripts_spares_the_running_one(tmp_path):
     sprite = engine.project.sprites[0]
     assert str(sprite.variables["alive"][1]) == "1", "the caller kept running"
     assert str(sprite.variables["slain"][1]) == "0", "the other script was stopped"
+
+
+def test_list_blocks_keep_their_1_based_positions(tmp_path):
+    fields = {"LIST": ["items", "items"]}
+
+    def item(value, index=None):
+        inputs = {"ITEM": [1, [10, value]]}
+        if index is not None:
+            inputs["INDEX"] = [1, [7, index]]
+        return inputs
+
+    blocks = {
+        "hat": HAT | {"next": "add_a"},
+        "add_a": block("data_addtolist", next="add_c", parent="hat",
+                       inputs=item("a"), fields=fields),
+        "add_c": block("data_addtolist", next="insert_b", parent="add_a",
+                       inputs=item("c"), fields=fields),
+        "insert_b": block("data_insertatlist", next="replace_last", parent="add_c",
+                          inputs=item("b", "2"), fields=fields),
+        "replace_last": block("data_replaceitemoflist", parent="insert_b",
+                              inputs=item("B", "last"), fields=fields),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    engine.project.sprites[0].lists["items"] = ["items", []]
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert engine.project.sprites[0].lists["items"][1] == ["a", "b", "B"]
+
+
+def test_list_reporters_read_items_length_and_membership(tmp_path):
+    from pydartsnut_scratch.blocks import (
+        itemnumoflist,
+        itemoflist,
+        lengthoflist,
+        listcontainsitem,
+        listcontents,
+    )
+
+    engine = project_from_blocks(tmp_path, {})
+    target = engine.project.sprites[0]
+    target.lists["items"] = ["items", ["alpha", "beta", "gamma"]]
+    fields = {"LIST": ["items", "items"]}
+
+    def read(handler, **inputs):
+        return handler(engine, target, {"fields": fields, "inputs": inputs})
+
+    assert read(itemoflist, INDEX=[1, [7, "2"]]) == "beta"
+    assert read(itemoflist, INDEX=[1, [7, "last"]]) == "gamma"
+    assert read(itemoflist, INDEX=[1, [7, "9"]]) == "gamma", "an out-of-range index clamps"
+    assert read(itemnumoflist, ITEM=[1, [10, "gamma"]]) == 3
+    assert read(itemnumoflist, ITEM=[1, [10, "nope"]]) == 0
+    assert read(lengthoflist) == 3
+    assert read(listcontainsitem, ITEM=[1, [10, "beta"]]) is True
+    assert read(listcontainsitem, ITEM=[1, [10, "delta"]]) is False
+    assert read(listcontents) == "alpha beta gamma"
+
+
+def test_delete_removes_one_item_or_the_whole_list(tmp_path):
+    engine = project_from_blocks(tmp_path, {})
+    target = engine.project.sprites[0]
+    target.lists["items"] = ["items", ["a", "b", "c"]]
+    from pydartsnut_scratch.blocks import deletealloflist, deleteoflist
+    from pydartsnut_scratch.runtime import Thread
+
+    thread = Thread(engine, target, None)
+    block_def = {"fields": {"LIST": ["items", "items"]},
+                 "inputs": {"INDEX": [1, [7, "1"]]}}
+    deleteoflist(engine, thread, None, block_def)
+    assert target.lists["items"][1] == ["b", "c"]
+    deletealloflist(engine, thread, None, block_def)
+    assert target.lists["items"][1] == []

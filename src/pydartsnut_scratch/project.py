@@ -32,6 +32,7 @@ class Target:
     costumes: list[Costume] = field(default_factory=list)
     blocks: dict[str, dict] = field(default_factory=dict)
     variables: dict[str, list] = field(default_factory=dict)
+    lists: dict[str, list] = field(default_factory=dict)
     bubble: str = ""
     effects: dict[str, float] = field(default_factory=dict)
     is_clone: bool = False
@@ -56,6 +57,7 @@ class Target:
             self.bubble,
             dict(self.effects),
             {key: [entry[0], entry[1]] for key, entry in self.variables.items()},
+            {key: [entry[0], list(entry[1])] for key, entry in self.lists.items()},
         )
 
     def restore(self) -> None:
@@ -71,8 +73,10 @@ class Target:
             self.bubble,
             effects,
             variables,
+            lists,
         ) = self._saved
         self.effects = dict(effects)
+        self.lists = {key: [entry[0], list(entry[1])] for key, entry in lists.items()}
         self.variables = {key: [entry[0], entry[1]] for key, entry in variables.items()}
 
 
@@ -181,5 +185,9 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
         variables={
             str(key): [str(value[0]), value[1]]
             for key, value in (entry.get("variables") or {}).items()
+        },
+        lists={
+            str(key): [str(value[0]), list(value[1])]
+            for key, value in (entry.get("lists") or {}).items()
         },
     )
