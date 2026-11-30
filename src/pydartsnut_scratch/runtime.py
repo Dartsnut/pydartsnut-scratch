@@ -11,6 +11,17 @@ from .project import Project, Target
 from .renderer import Renderer, point_in_sprite
 from .values import to_string
 
+# Hats are dispatched by name in this module rather than by a table of handlers,
+# so the vocabulary reads them from here (see `opcodes.implemented`).
+HATS = frozenset(
+    {
+        "event_whenflagclicked",
+        "event_whenkeypressed",
+        "event_whenbroadcastreceived",
+        "event_whenthisspriteclicked",
+    }
+)
+
 TICK = 1 / 30
 log = logging.getLogger(__name__)
 

@@ -22,6 +22,9 @@ def main(argv: list[str] | None = None) -> int:
     except ProjectError as exc:
         return _fail(str(exc))
 
+    if args.census:
+        return _census(project)
+
     seed = args.seed if args.seed is not None else _env_seed()
     if seed is not None:
         random.seed(seed)
@@ -79,6 +82,24 @@ def _run(project, device, args) -> int:
     return 0
 
 
+def _census(project) -> int:
+    """Report which blocks of a project this engine will not run.
+
+    The only honest way to call the engine "feature complete": run it over a
+    project and read the list of blocks that would be skipped.
+    """
+    from .opcodes import census, implemented, SUPPORTED
+
+    findings = census(project.targets())
+    print(f"supported vocabulary: {len(SUPPORTED)} opcodes, {len(implemented())} implemented")
+    for kind in ("unsupported", "unimplemented"):
+        opcodes = findings[kind]
+        print(f"{kind}: {len(opcodes)}")
+        for opcode in opcodes:
+            print(f"  {opcode}")
+    return 0 if not findings["unsupported"] and not findings["unimplemented"] else 1
+
+
 def _check_segment(name: str) -> str | None:
     """Return a user-facing message when the segment is absent, else None.
 
@@ -101,6 +122,11 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         description="Run a Scratch 3 .sb3 project on the Dartsnut panel.",
     )
     parser.add_argument("--sb3", required=True, help="path to the .sb3 project")
+    parser.add_argument(
+        "--census",
+        action="store_true",
+        help="report the project's blocks this engine does not run, then exit",
+    )
     parser.add_argument("--shm", default="pdishm", help="PDI shared memory segment created by the app")
     parser.add_argument(
         "--data-store",
