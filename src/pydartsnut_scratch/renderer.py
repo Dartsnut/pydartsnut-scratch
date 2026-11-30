@@ -187,12 +187,15 @@ class Renderer:
     def __init__(self, project: Project) -> None:
         self.project = project
         self.surface = skia.Surface(STAGE_WIDTH, STAGE_HEIGHT)
+        # Pen marks live between the backdrop and the sprites and outlast a tick.
+        self.pen_surface = skia.Surface(STAGE_WIDTH, STAGE_HEIGHT)
         self.frame = np.zeros((PANEL_HEIGHT, STAGE_WIDTH, 3), dtype=np.uint8)
         self._paint = skia.Paint(AntiAlias=False)
         self._sampling = skia.SamplingOptions(skia.FilterMode.kNearest)
         self._text_paint = skia.Paint(AntiAlias=False, Color=skia.ColorBLACK)
         self._balloon_paint = skia.Paint(AntiAlias=False, Color=skia.ColorWHITE)
         self._quantise_paint = skia.Paint(AntiAlias=False)
+        self._pen_paint = skia.Paint(AntiAlias=False)
         self._outline_paint = skia.Paint(
             AntiAlias=False, Color=skia.ColorBLACK, Style=skia.Paint.kStroke_Style, StrokeWidth=1.0
         )
@@ -201,6 +204,9 @@ class Renderer:
         canvas = self.surface.getCanvas()
         canvas.clear(skia.ColorBLACK)
         self._draw_backdrop(canvas)
+        canvas.drawImage(
+            self.pen_surface.makeImageSnapshot(), 0.0, 0.0, self._sampling, self._pen_paint
+        )
         for sprite in self.project.sprites:
             self._draw_sprite(canvas, sprite)
         for sprite in self.project.sprites:
@@ -210,6 +216,27 @@ class Renderer:
         self.frame[:STAGE_HEIGHT] = pixels[..., :3]
         self.frame[STAGE_HEIGHT:] = 0
         return self.frame.tobytes()
+
+    def clear_pen(self) -> None:
+        self.pen_surface.getCanvas().clear(skia.ColorTRANSPARENT)
+
+    def draw_pen_line(self, start, end, colour: tuple[int, int, int], size: float) -> None:
+        paint = skia.Paint(AntiAlias=True, Color=skia.Color(*colour))
+        paint.setStrokeWidth(max(size * UNIT, 1.0))
+        paint.setStrokeCap(skia.Paint.kRound_Cap)
+        paint.setStyle(skia.Paint.kStroke_Style)
+        canvas = self.pen_surface.getCanvas()
+        canvas.drawLine(*stage_to_px(*start), *stage_to_px(*end), paint)
+
+    def draw_pen_dot(self, point, colour: tuple[int, int, int], size: float) -> None:
+        paint = skia.Paint(AntiAlias=True, Color=skia.Color(*colour))
+        canvas = self.pen_surface.getCanvas()
+        radius = max(size * UNIT, 1.0) / 2.0
+        canvas.drawCircle(*stage_to_px(*point), radius, paint)
+
+    def stamp(self, sprite: Target) -> None:
+        """Draw a sprite onto the pen layer, exactly as it stands this frame."""
+        self._draw_sprite(self.pen_surface.getCanvas(), sprite)
 
     def _draw_backdrop(self, canvas: skia.Canvas) -> None:
         costume = self.project.stage.costume

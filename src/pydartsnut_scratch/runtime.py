@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import colorsys
 import logging
 import math
 
@@ -152,6 +153,14 @@ class Engine:
         self.question = ""
         # Drag mode is stored for completeness; the panel has no drag gesture.
         self.drag_mode = "normal"
+        # Scratch's pen keeps one colour for the whole project, in HSV-ish terms.
+        self.pen_hue = 66.66
+        self.pen_saturation = 100.0
+        self.pen_brightness = 100.0
+        self.pen_transparency = 0.0
+        self.pen_size = 1.0
+        # Scratch 2's shade is a separate dial: 50 is the colour as set.
+        self.pen_shade = 50.0
 
     # --- control ---------------------------------------------------------
 
@@ -192,6 +201,7 @@ class Engine:
                 thread.waiting_on = []
                 thread.step()
         self.threads = [thread for thread in self.threads if not thread.done]
+        self._stroke_pens()
 
     def _advance_glide(self, thread: Thread) -> None:
         glide = thread.glide
@@ -232,6 +242,34 @@ class Engine:
             return bool(field) and to_string(field[0]).strip().lower() == wanted
 
         return self._start_hats("event_whenbroadcastreceived", match)
+
+    def pen_colour(self) -> tuple[int, int, int]:
+        # The legacy shade darkens below 50; above it Scratch blends toward
+        # white, which HSV cannot express, so it stays at full brightness.
+        brightness = self.pen_brightness
+        if self.pen_shade < 50.0:
+            brightness = min(brightness, self.pen_shade * 2.0)
+        red, green, blue = colorsys.hsv_to_rgb(
+            (self.pen_hue % 100.0) / 100.0,
+            min(max(self.pen_saturation, 0.0), 100.0) / 100.0,
+            min(max(brightness, 0.0), 100.0) / 100.0,
+        )
+        return int(red * 255), int(green * 255), int(blue * 255)
+
+    def _stroke_pens(self) -> None:
+        """Join each pen-down sprite's new position to its last one."""
+        colour = self.pen_colour()
+        for sprite in self.project.sprites:
+            if not sprite.pen_down:
+                sprite.pen_last = None
+                continue
+            where = (sprite.x, sprite.y)
+            if sprite.pen_last is None:
+                if sprite.visible:
+                    self.renderer.draw_pen_dot(where, colour, self.pen_size)
+            elif sprite.pen_last != where and sprite.visible:
+                self.renderer.draw_pen_line(sprite.pen_last, where, colour, self.pen_size)
+            sprite.pen_last = where
 
     def timer(self) -> float:
         return self.time - self.timer_origin

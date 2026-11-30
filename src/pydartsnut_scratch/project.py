@@ -35,6 +35,8 @@ class Target:
     lists: dict[str, list] = field(default_factory=dict)
     bubble: str = ""
     effects: dict[str, float] = field(default_factory=dict)
+    pen_down: bool = False
+    pen_last: tuple[float, float] | None = None
     is_clone: bool = False
     original: Target | None = None
     _saved: tuple | None = None

@@ -891,3 +891,42 @@ def test_ask_shows_the_question_without_blocking(tmp_path, caplog):
     assert engine.question == "name?"
     assert sprite.variables["done"][1] == "ran", "the script ran on"
     assert any("no keyboard" in record.getMessage() for record in caplog.records)
+
+
+def test_pen_down_leaves_a_mark_the_backdrop_does_not_cover(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "down"},
+        "down": block("pen_penDown", next="go", parent="hat"),
+        "go": block("motion_setx", parent="down", inputs={"X": [1, [4, "100"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    engine.tick()
+    frame = engine.renderer.render()
+    painted = [(i // 3) for i in range(0, len(frame), 3) if frame[i] or frame[i + 1] or frame[i + 2]]
+    assert painted, "the pen left ink"
+
+    engine.renderer.clear_pen()
+    engine.renderer.render()
+    assert engine.renderer.pen_surface.makeImageSnapshot().toarray().sum() == 0
+
+
+def test_pen_colour_follows_hue_and_shade(tmp_path):
+    engine = project_from_blocks(tmp_path, {})
+    engine.pen_hue = 0.0  # red
+    engine.pen_saturation = 100.0
+    engine.pen_brightness = 100.0
+    assert engine.pen_colour() == (255, 0, 0)
+    engine.pen_shade = 0.0
+    assert engine.pen_colour() == (0, 0, 0), "shade 0 is black"
+
+
+def test_stamp_marks_the_pen_layer(tmp_path):
+    blocks = {"hat": HAT | {"next": "stamp"},
+              "stamp": block("pen_stamp", parent="hat")}
+    engine = project_from_blocks(tmp_path, blocks, costume=True)
+    engine.green_flag()
+    engine.tick()
+    assert engine.renderer.pen_surface.makeImageSnapshot().toarray().sum() > 0

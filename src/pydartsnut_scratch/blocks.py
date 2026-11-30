@@ -7,6 +7,7 @@ True when the thread must give up the rest of this tick. Each reporter takes
 
 from __future__ import annotations
 
+import colorsys
 import math
 
 from . import values
@@ -939,6 +940,107 @@ def askandwait(engine, thread, block_id, block) -> bool:
     return False
 
 
+# --- pen ---------------------------------------------------------------------
+
+
+def pendown(engine, thread, block_id, block) -> bool:
+    thread.target.pen_down = True
+    return False
+
+
+def penup(engine, thread, block_id, block) -> bool:
+    thread.target.pen_down = False
+    thread.target.pen_last = None
+    return False
+
+
+def pen_clear(engine, thread, block_id, block) -> bool:
+    engine.renderer.clear_pen()
+    return False
+
+
+def stamp(engine, thread, block_id, block) -> bool:
+    engine.renderer.stamp(thread.target)
+    return False
+
+
+def setsize_pen(engine, thread, block_id, block) -> bool:
+    engine.pen_size = max(_number(engine, thread, block, "SIZE"), 1.0)
+    return False
+
+
+def changesize_pen(engine, thread, block_id, block) -> bool:
+    engine.pen_size = max(engine.pen_size + _number(engine, thread, block, "CHANGE"), 1.0)
+    return False
+
+
+def setpencolortocolor(engine, thread, block_id, block) -> bool:
+    colour = _parse_colour(values.to_string(_value(engine, thread, block, "COLOR", "")))
+    if colour is not None:
+        hue, saturation, brightness = colorsys.rgb_to_hsv(*(channel / 255 for channel in colour))
+        engine.pen_hue = hue * 100.0
+        engine.pen_saturation = saturation * 100.0
+        engine.pen_brightness = brightness * 100.0
+    return False
+
+
+_PEN_PARAMETERS = ("color", "saturation", "brightness", "transparency")
+
+
+def _pen_parameter(engine, thread, block) -> str:
+    return _choice(engine, thread, block, "COLOR_PARAM", "color")
+
+
+def setpenparamto(engine, thread, block_id, block) -> bool:
+    name = _pen_parameter(engine, thread, block)
+    value = _number(engine, thread, block, "VALUE")
+    if name == "color":
+        engine.pen_hue = value % 100.0
+    elif name == "saturation":
+        engine.pen_saturation = min(max(value, 0.0), 100.0)
+    elif name == "brightness":
+        engine.pen_brightness = min(max(value, 0.0), 100.0)
+    elif name == "transparency":
+        engine.pen_transparency = min(max(value, 0.0), 100.0)
+    return False
+
+
+def changepenparamby(engine, thread, block_id, block) -> bool:
+    name = _pen_parameter(engine, thread, block)
+    value = _number(engine, thread, block, "VALUE")
+    if name == "color":
+        engine.pen_hue = (engine.pen_hue + value) % 100.0
+    elif name == "saturation":
+        engine.pen_saturation = min(max(engine.pen_saturation + value, 0.0), 100.0)
+    elif name == "brightness":
+        engine.pen_brightness = min(max(engine.pen_brightness + value, 0.0), 100.0)
+    elif name == "transparency":
+        engine.pen_transparency = min(max(engine.pen_transparency + value, 0.0), 100.0)
+    return False
+
+
+def setpenhueto(engine, thread, block_id, block) -> bool:
+    engine.pen_hue = _number(engine, thread, block, "HUE") % 100.0
+    return False
+
+
+def changepenpenhueby(engine, thread, block_id, block) -> bool:
+    engine.pen_hue = (engine.pen_hue + _number(engine, thread, block, "HUE")) % 100.0
+    return False
+
+
+def setpenshadeto(engine, thread, block_id, block) -> bool:
+    engine.pen_shade = min(max(_number(engine, thread, block, "SHADE"), 0.0), 100.0)
+    return False
+
+
+def changepenshadeby(engine, thread, block_id, block) -> bool:
+    engine.pen_shade = min(
+        max(engine.pen_shade + _number(engine, thread, block, "SHADE"), 0.0), 100.0
+    )
+    return False
+
+
 def setdragmode(engine, thread, block_id, block) -> bool:
     engine.drag_mode = _choice(engine, thread, block, "DRAG_MODE", "normal")
     return False
@@ -1044,6 +1146,19 @@ BLOCKS = {
     ),
     "sensing_askandwait": askandwait,
     "sensing_setdragmode": setdragmode,
+    "pen_penDown": pendown,
+    "pen_penUp": penup,
+    "pen_clear": pen_clear,
+    "pen_stamp": stamp,
+    "pen_setPenSizeTo": setsize_pen,
+    "pen_changePenSizeBy": changesize_pen,
+    "pen_setPenColorToColor": setpencolortocolor,
+    "pen_setPenColorParamTo": setpenparamto,
+    "pen_changePenColorParamBy": changepenparamby,
+    "pen_setPenHueToNumber": setpenhueto,
+    "pen_changePenHueBy": changepenpenhueby,
+    "pen_setPenShadeToNumber": setpenshadeto,
+    "pen_changePenShadeBy": changepenshadeby,
     "data_setvariableto": setvariableto,
     "data_changevariableby": changevariableby,
     "data_showvariable": showvariable,
