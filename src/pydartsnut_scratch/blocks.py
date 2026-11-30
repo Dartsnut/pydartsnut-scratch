@@ -1,0 +1,348 @@
+"""Block implementations for the tracer subset.
+
+Each statement handler takes ``(engine, thread, block_id, block)`` and returns
+True when the thread must give up the rest of this tick. Each reporter takes
+``(engine, target, block)`` and returns a value.
+"""
+
+from __future__ import annotations
+
+import math
+
+from . import values
+from .inputs import key_pressed
+from .renderer import sprite_bounds, touching_edge
+
+# --- input helpers -----------------------------------------------------------
+
+
+def substack(block: dict, name: str = "SUBSTACK") -> str | None:
+    entry = block.get("inputs", {}).get(name)
+    if entry and len(entry) > 1 and isinstance(entry[1], str) and entry[1]:
+        return entry[1]
+    return None
+
+
+def _value(engine, thread, block: dict, name: str, default: object = 0):
+    return engine.input_value(thread.target, block, name, default)
+
+
+def _number(engine, thread, block: dict, name: str, default: float = 0.0) -> float:
+    return values.to_number(_value(engine, thread, block, name, default))
+
+
+def _wrap_direction(degrees: float) -> float:
+    return ((degrees + 179.0) % 360.0) - 179.0
+
+
+# --- motion ------------------------------------------------------------------
+
+
+def movesteps(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    steps = _number(engine, thread, block, "STEPS")
+    radians = math.radians(target.direction)
+    target.x += steps * math.sin(radians)
+    target.y += steps * math.cos(radians)
+    return False
+
+
+def gotoxy(engine, thread, block_id, block) -> bool:
+    thread.target.x = _number(engine, thread, block, "X")
+    thread.target.y = _number(engine, thread, block, "Y")
+    return False
+
+
+def turnright(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    target.direction = _wrap_direction(target.direction + _number(engine, thread, block, "DEGREES"))
+    return False
+
+
+def turnleft(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    target.direction = _wrap_direction(target.direction - _number(engine, thread, block, "DEGREES"))
+    return False
+
+
+def pointindirection(engine, thread, block_id, block) -> bool:
+    thread.target.direction = _wrap_direction(_number(engine, thread, block, "DIRECTION"))
+    return False
+
+
+# --- looks -------------------------------------------------------------------
+
+
+def set_costume(target, choice: object) -> None:
+    count = len(target.costumes)
+    if count == 0:
+        return
+    if isinstance(choice, str):
+        wanted = choice.strip()
+        folded = wanted.lower()
+        for index, costume in enumerate(target.costumes):
+            if costume.name.lower() == folded:
+                target.current_costume = index
+                return
+        if folded == "next costume":
+            target.current_costume = (target.current_costume + 1) % count
+            return
+        if folded == "previous costume":
+            target.current_costume = (target.current_costume - 1) % count
+            return
+    index = values.to_number(choice)
+    if math.isfinite(index):
+        target.current_costume = min(max(round(index) - 1, 0), count - 1)
+
+
+def switchcostume(engine, thread, block_id, block) -> bool:
+    set_costume(thread.target, _value(engine, thread, block, "COSTUME", 0))
+    return False
+
+
+def nextcostume(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    if target.costumes:
+        target.current_costume = (target.current_costume + 1) % len(target.costumes)
+    return False
+
+
+def say(engine, thread, block_id, block) -> bool:
+    thread.target.bubble = values.to_string(_value(engine, thread, block, "MESSAGE", ""))
+    return False
+
+
+def seteffect(engine, thread, block_id, block) -> bool:
+    return False  # ghosting is out of tracer scope
+
+
+# --- events ------------------------------------------------------------------
+
+
+def broadcast(engine, thread, block_id, block) -> bool:
+    name = values.to_string(_value(engine, thread, block, "BROADCAST_INPUT", ""))
+    engine.start_broadcast(name)
+    return False
+
+
+# --- control -----------------------------------------------------------------
+
+
+def forever(engine, thread, block_id, block) -> bool:
+    thread.push_loop(block_id, substack(block), None)
+    return False
+
+
+def repeat(engine, thread, block_id, block) -> bool:
+    times = _number(engine, thread, block, "TIMES")
+    if times < 1:
+        return False
+    thread.push_loop(block_id, substack(block), times)
+    return False
+
+
+def wait(engine, thread, block_id, block) -> bool:
+    seconds = _number(engine, thread, block, "DURATION")
+    if seconds > 0:
+        thread.sleep_until = engine.time + seconds
+    return True
+
+
+def wait_until(engine, thread, block_id, block) -> bool:
+    if values.to_boolean(_value(engine, thread, block, "CONDITION", False)):
+        return False
+    thread.rewind(block_id)
+    return True
+
+
+def _run_substack(engine, thread, block, name: str = "SUBSTACK") -> bool:
+    head = substack(block, name)
+    if head:
+        thread.frames.append(thread.frame(head))
+    return False
+
+
+def if_(engine, thread, block_id, block) -> bool:
+    if values.to_boolean(_value(engine, thread, block, "CONDITION", False)):
+        return _run_substack(engine, thread, block)
+    return False
+
+
+def if_else(engine, thread, block_id, block) -> bool:
+    name = "SUBSTACK" if values.to_boolean(_value(engine, thread, block, "CONDITION", False)) else "SUBSTACK2"
+    return _run_substack(engine, thread, block, name)
+
+
+# --- sensing -----------------------------------------------------------------
+
+
+def sensing_keypressed(engine, target, block) -> bool:
+    key = engine.input_value(target, block, "KEY_OPTION", "")
+    return key_pressed(engine.inputs.buttons, values.to_string(key))
+
+
+def touching(engine, target, block) -> bool:
+    wanted = values.to_string(engine.input_value(target, block, "TOUCHINGOBJECTMENU", ""))
+    if wanted == "_edge_":
+        return touching_edge(target)
+    bounds = sprite_bounds(target)
+    if bounds is None or not target.visible:
+        return False
+    for other in engine.project.sprites:
+        if other is target or (wanted and other.name != wanted):
+            continue
+        other_bounds = sprite_bounds(other)
+        if other_bounds is None or not other.visible:
+            continue
+        if (
+            other_bounds[0] < bounds[2]
+            and bounds[0] < other_bounds[2]
+            and other_bounds[1] < bounds[3]
+            and bounds[1] < other_bounds[3]
+        ):
+            return True
+    return False
+
+
+# --- data --------------------------------------------------------------------
+
+
+def find_variable(engine, target, block) -> list | None:
+    field = block.get("fields", {}).get("VARIABLE")
+    if not field:
+        return None
+    name = str(field[0])
+    variable_id = str(field[1]) if len(field) > 1 and field[1] else name
+    for holder in (target, engine.project.stage):
+        if variable_id in holder.variables:
+            return holder.variables[variable_id]
+        for entry in holder.variables.values():
+            if entry[0] == name:
+                return entry
+    target.variables[variable_id] = [name, 0]
+    return target.variables[variable_id]
+
+
+def setvariableto(engine, thread, block_id, block) -> bool:
+    entry = find_variable(engine, thread.target, block)
+    if entry is not None:
+        entry[1] = _value(engine, thread, block, "VALUE", 0)
+    return False
+
+
+def changevariableby(engine, thread, block_id, block) -> bool:
+    entry = find_variable(engine, thread.target, block)
+    if entry is not None:
+        entry[1] = values.add(entry[1], _value(engine, thread, block, "VALUE", 0))
+    return False
+
+
+def showvariable(engine, thread, block_id, block) -> bool:
+    return False  # variable monitors are not drawn
+
+
+def variable(engine, target, block) -> object:
+    entry = find_variable(engine, target, block)
+    return entry[1] if entry is not None else 0
+
+
+# --- operators ---------------------------------------------------------------
+
+
+def _binary(operation):
+    def handler(engine, target, block):
+        return operation(
+            engine.input_value(target, block, "NUM1", 0),
+            engine.input_value(target, block, "NUM2", 0),
+        )
+
+    return handler
+
+
+def _comparison(test):
+    def handler(engine, target, block):
+        return test(
+            engine.input_value(target, block, "OPERAND1", ""),
+            engine.input_value(target, block, "OPERAND2", ""),
+        )
+
+    return handler
+
+
+def operator_and(engine, target, block) -> bool:
+    return values.to_boolean(engine.input_value(target, block, "OPERAND1", False)) and values.to_boolean(
+        engine.input_value(target, block, "OPERAND2", False)
+    )
+
+
+def operator_or(engine, target, block) -> bool:
+    return values.to_boolean(engine.input_value(target, block, "OPERAND1", False)) or values.to_boolean(
+        engine.input_value(target, block, "OPERAND2", False)
+    )
+
+
+def operator_not(engine, target, block) -> bool:
+    return not values.to_boolean(engine.input_value(target, block, "OPERAND", False))
+
+
+BLOCKS = {
+    "motion_movesteps": movesteps,
+    "motion_gotoxy": gotoxy,
+    "motion_turnright": turnright,
+    "motion_turnleft": turnleft,
+    "motion_pointindirection": pointindirection,
+    "looks_switchcostumeto": switchcostume,
+    "looks_nextcostume": nextcostume,
+    "looks_say": say,
+    "looks_think": say,  # same balloon; the tracer does not distinguish think
+    "looks_seteffectto": seteffect,
+    "event_broadcast": broadcast,
+    "control_forever": forever,
+    "control_repeat": repeat,
+    "control_wait": wait,
+    "control_wait_until": wait_until,
+    "control_if": if_,
+    "control_if_else": if_else,
+    "data_setvariableto": setvariableto,
+    "data_changevariableby": changevariableby,
+    "data_showvariable": showvariable,
+}
+
+REPORTERS = {
+    "motion_xposition": lambda engine, target, block: target.x,
+    "motion_yposition": lambda engine, target, block: target.y,
+    "motion_direction": lambda engine, target, block: target.direction,
+    "looks_costumenumbername": lambda engine, target, block: (
+        target.current_costume + 1
+        if values.to_string(engine.input_value(target, block, "NUMBER_NAME", "number")).lower()
+        == "number"
+        else (target.costume.name if target.costume else "")
+    ),
+    "sensing_keypressed": sensing_keypressed,
+    "sensing_touchingobject": touching,
+    "sensing_mousedown": lambda engine, target, block: engine.inputs.mouse_down,
+    "sensing_mousex": lambda engine, target, block: (
+        engine.inputs.pointer[0] if engine.inputs.pointer else 0
+    ),
+    "sensing_mousey": lambda engine, target, block: (
+        engine.inputs.pointer[1] if engine.inputs.pointer else 0
+    ),
+    "data_variable": variable,
+    "operator_add": _binary(values.add),
+    "operator_subtract": _binary(values.subtract),
+    "operator_multiply": _binary(values.multiply),
+    "operator_divide": _binary(values.divide),
+    "operator_mod": _binary(values.modulo),
+    "operator_round": lambda engine, target, block: values.round_half_up(
+        engine.input_value(target, block, "NUM", 0)
+    ),
+    "operator_random": lambda engine, target, block: values.random_int(
+        engine.input_value(target, block, "FROM", 1), engine.input_value(target, block, "TO", 10)
+    ),
+    "operator_lt": _comparison(lambda a, b: values.compare(a, b) < 0),
+    "operator_gt": _comparison(lambda a, b: values.compare(a, b) > 0),
+    "operator_equals": _comparison(lambda a, b: values.compare(a, b) == 0),
+    "operator_and": operator_and,
+    "operator_or": operator_or,
+    "operator_not": operator_not,
+}

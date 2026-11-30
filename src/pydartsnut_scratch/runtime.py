@@ -1,0 +1,233 @@
+"""Threads, hats and the tick scheduler."""
+
+from __future__ import annotations
+
+import logging
+import math
+
+from . import blocks as impl
+from .inputs import BUTTON_KEYS, InputState
+from .project import Project, Target
+from .renderer import Renderer, point_in_sprite
+from .values import to_string
+
+TICK = 1 / 30
+log = logging.getLogger(__name__)
+
+
+class Frame:
+    """One cursor into a block sequence; a loop frame re-enters its body."""
+
+    __slots__ = ("block_id", "body", "count", "loop_block")
+
+    def __init__(
+        self,
+        block_id: str | None,
+        loop_block: str | None = None,
+        body: str | None = None,
+        count: float = 0.0,
+    ) -> None:
+        self.block_id = block_id
+        self.loop_block = loop_block
+        self.body = body
+        self.count = count
+
+
+class Thread:
+    __slots__ = ("done", "engine", "frames", "sleep_until", "target")
+
+    def __init__(self, engine: Engine, target: Target, block_id: str | None) -> None:
+        self.engine = engine
+        self.target = target
+        self.frames = [Frame(block_id)]
+        self.sleep_until = 0.0
+        self.done = block_id is None
+
+    def frame(self, block_id: str) -> Frame:
+        return Frame(block_id)
+
+    def rewind(self, block_id: str) -> None:
+        self.frames[-1].block_id = block_id
+
+    def push_loop(self, block_id: str, body: str | None, count: float | None) -> None:
+        self.frames.append(
+            Frame(body, loop_block=block_id, body=body, count=math.inf if count is None else count)
+        )
+
+    def step(self) -> None:
+        while self.frames:
+            frame = self.frames[-1]
+            block_id = frame.block_id
+            if block_id is None:
+                if frame.loop_block is not None and _iterate(frame):
+                    frame.block_id = frame.body
+                    return  # one loop iteration per tick
+                self.frames.pop()
+                continue
+            block = self.target.blocks.get(block_id)
+            if block is None:
+                frame.block_id = None
+                continue
+            frame.block_id = block.get("next")
+            if self.engine.exec_block(self, block_id, block):
+                return
+        self.done = True
+
+
+def _iterate(frame: Frame) -> bool:
+    if frame.count <= 1:
+        return False
+    if math.isfinite(frame.count):
+        frame.count -= 1
+    return True
+
+
+class Engine:
+    def __init__(self, project: Project, inputs: InputState | None = None) -> None:
+        self.project = project
+        self.inputs = inputs if inputs is not None else InputState()
+        self.renderer = Renderer(project)
+        self.time = 0.0
+        self.stopped = False
+        self.threads: list[Thread] = []
+        self._warned: set[str] = set()
+        self._last_buttons: dict[str, bool] = {}
+        self._mouse_down = False
+        self._frame: bytes | None = None
+
+    # --- control ---------------------------------------------------------
+
+    def green_flag(self) -> None:
+        self.stopped = False
+        for target in self.project.targets():
+            target.restore()
+        self.threads.clear()
+        self._start_hats("event_whenflagclicked")
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.threads.clear()
+
+    def tick(self, dt: float = TICK) -> bytes:
+        self.step(dt)
+        if self.stopped and self._frame is not None:
+            return self._frame
+        self._frame = self.renderer.render()
+        return self._frame
+
+    def step(self, dt: float = TICK) -> None:
+        self.time += dt
+        if self.stopped:
+            return
+        self._poll_hats()
+        for thread in list(self.threads):
+            if thread.sleep_until <= self.time:
+                thread.step()
+        self.threads = [thread for thread in self.threads if not thread.done]
+
+    # --- hats ------------------------------------------------------------
+
+    def _start_hats(self, opcode: str, match=None, targets=None) -> None:
+        for target in targets if targets is not None else self.project.targets():
+            for block in target.blocks.values():
+                if block.get("opcode") != opcode or block.get("shadow"):
+                    continue
+                if not block.get("topLevel"):
+                    continue
+                if match is not None and not match(block):
+                    continue
+                self.threads.append(Thread(self, target, block.get("next")))
+
+    def start_broadcast(self, name: str) -> None:
+        wanted = name.strip().lower()
+
+        def match(block: dict) -> bool:
+            field = block.get("fields", {}).get("BROADCAST_OPTION")
+            return bool(field) and to_string(field[0]).strip().lower() == wanted
+
+        self._start_hats("event_whenbroadcastreceived", match)
+
+    def _poll_hats(self) -> None:
+        buttons = self.inputs.buttons
+        for button, pressed in buttons.items():
+            if not pressed or self._last_buttons.get(button):
+                continue
+            key = BUTTON_KEYS.get(button)
+            if key is None:
+                continue
+            self._start_hats(
+                "event_whenkeypressed",
+                lambda block, key=key: _field(block, "KEY_OPTION").lower() == key,
+            )
+        self._last_buttons = dict(buttons)
+
+        down = bool(self.inputs.mouse_down)
+        if down and not self._mouse_down and self.inputs.pointer:
+            x, y = self.inputs.pointer
+            for sprite in self.project.sprites:
+                if point_in_sprite(sprite, x, y):
+                    self._start_hats("event_whenthisspriteclicked", targets=[sprite])
+        self._mouse_down = down
+
+    # --- block dispatch --------------------------------------------------
+
+    def exec_block(self, thread: Thread, block_id: str, block: dict) -> bool:
+        opcode = block.get("opcode", "")
+        handler = impl.BLOCKS.get(opcode)
+        if handler is None:
+            self.warn(f"unsupported opcode {opcode} on {thread.target.name}")
+            return False
+        try:
+            return bool(handler(self, thread, block_id, block))
+        except Exception:
+            log.exception("block %s failed on %s", opcode, thread.target.name)
+            return False
+
+    def evaluate(self, target: Target, block_id: str) -> object:
+        block = target.blocks.get(block_id)
+        if not block:
+            return None
+        opcode = block.get("opcode", "")
+        handler = impl.REPORTERS.get(opcode)
+        if handler is None:
+            self.warn(f"unsupported opcode {opcode} on {target.name}")
+            return None
+        try:
+            return handler(self, target, block)
+        except Exception:
+            log.exception("reporter %s failed on %s", opcode, target.name)
+            return None
+
+    def input_value(self, target: Target, block: dict, name: str, default=None):
+        entry = block.get("inputs", {}).get(name)
+        if not entry:
+            return default
+        kind = entry[0] if isinstance(entry, list) else None
+        if kind == 1:
+            return _primitive(entry[1], default)
+        if len(entry) < 2:
+            return default
+        main = entry[1]
+        value = _primitive(main, None) if not isinstance(main, str) else self.evaluate(target, main)
+        if kind == 3 and (value is None or value == ""):
+            return _primitive(entry[2], default) if len(entry) > 2 else default
+        return default if value is None else value
+
+    def warn(self, message: str) -> None:
+        if message in self._warned:
+            return
+        self._warned.add(message)
+        log.warning(message)
+
+
+def _primitive(entry, default):
+    if isinstance(entry, list):
+        return entry[1] if len(entry) > 1 else default
+    if entry is None:
+        return default
+    return entry
+
+
+def _field(block: dict, name: str) -> str:
+    field = block.get("fields", {}).get(name)
+    return to_string(field[0]) if field else ""
