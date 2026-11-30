@@ -147,6 +147,11 @@ class Engine:
         self._frame: bytes | None = None
         self.backdrop_generation = 0
         self.counter = 0
+        self.timer_origin = 0.0
+        self.answer = ""
+        self.question = ""
+        # Drag mode is stored for completeness; the panel has no drag gesture.
+        self.drag_mode = "normal"
 
     # --- control ---------------------------------------------------------
 
@@ -156,6 +161,7 @@ class Engine:
             target.restore()
         self.project.clear_clones()
         self.threads.clear()
+        self.timer_origin = self.time
         self._start_hats("event_whenflagclicked")
 
     def stop(self) -> None:
@@ -226,6 +232,13 @@ class Engine:
             return bool(field) and to_string(field[0]).strip().lower() == wanted
 
         return self._start_hats("event_whenbroadcastreceived", match)
+
+    def timer(self) -> float:
+        return self.time - self.timer_origin
+
+    def last_frame(self) -> bytes | None:
+        """The frame most recently rendered, which colour sensing samples."""
+        return self._frame
 
     def start_clone_hats(self, clone) -> list[Thread]:
         return self._start_hats("control_start_as_clone", targets=[clone])

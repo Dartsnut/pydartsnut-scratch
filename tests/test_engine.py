@@ -776,3 +776,118 @@ def test_delete_removes_one_item_or_the_whole_list(tmp_path):
     assert target.lists["items"][1] == ["b", "c"]
     deletealloflist(engine, thread, None, block_def)
     assert target.lists["items"][1] == []
+
+
+def reporters(engine):
+    from pydartsnut_scratch import blocks
+
+    return blocks.REPORTERS
+
+
+def read(engine, opcode, target=None, **inputs):
+    from pydartsnut_scratch import blocks
+
+    target = target or engine.project.sprites[0]
+    return blocks.REPORTERS[opcode](engine, target, {"inputs": inputs, "fields": {}})
+
+
+def test_string_operators_match_scratch(tmp_path):
+    engine = project_from_blocks(tmp_path, {})
+    literal = lambda text: [1, [10, text]]
+    assert read(engine, "operator_join", STRING1=literal("ab"), STRING2=literal("cd")) == "abcd"
+    assert read(engine, "operator_length", STRING=literal("hello")) == 5
+    assert read(engine, "operator_letter_of", STRING=literal("abc"), LETTER=literal("2")) == "b"
+    assert read(engine, "operator_letter_of", STRING=literal("abc"), LETTER=literal("9")) == ""
+    assert read(engine, "operator_contains", STRING1=literal("Hello"), STRING2=literal("ell")) is True
+    assert read(engine, "operator_contains", STRING1=literal("Hello"), STRING2=literal("zz")) is False
+
+
+def test_math_operators_follow_scratch(tmp_path):
+    from pydartsnut_scratch import blocks
+
+    engine = project_from_blocks(tmp_path, {})
+    target = engine.project.sprites[0]
+
+    def math(operation, number):
+        return blocks.REPORTERS["operator_mathop"](
+            engine,
+            target,
+            {"inputs": {"OPERATOR": [1, [10, operation]], "NUM": [1, [4, number]]}, "fields": {}},
+        )
+
+    assert math("abs", "-3") == 3
+    assert math("floor", "1.9") == 1
+    assert math("ceiling", "1.1") == 2
+    assert math("sqrt", "16") == 4
+    assert math("sin", "90") == 1
+    assert math("cos", "0") == 1
+    assert math("ln", "1") == 0
+    assert math("10 ^", "2") == 100
+
+
+def test_timer_counts_from_the_flag_and_resets(tmp_path):
+    engine = project_from_blocks(tmp_path, {})
+    engine.green_flag()
+    for _ in range(30):
+        engine.tick()
+    assert abs(engine.timer() - 1.0) < 0.05
+    engine.timer_origin = engine.time
+    assert engine.timer() == 0
+
+
+def test_distance_and_sensing_of_read_the_other_target(tmp_path):
+    engine = project_from_blocks(tmp_path, {})
+    sprite = engine.project.sprites[0]
+    sprite.x, sprite.y = 3.0, 4.0
+    engine.project.stage.current_costume = 1
+    assert read(engine, "sensing_distanceto", OBJECT=[1, [11, "_stage_"]]) == 5.0
+    from pydartsnut_scratch import blocks
+
+    stage = engine.project.stage
+    of = lambda prop, obj="_stage_": blocks.REPORTERS["sensing_of"](
+        engine,
+        sprite,
+        {"inputs": {"OBJECT": [1, [11, obj]]}, "fields": {"PROPERTY": [prop, None]}},
+    )
+    assert of("backdrop #") == 2
+    assert of("x position", "Tester") == 3.0
+    assert of("y position", "Tester") == 4.0
+    assert of("size", "Tester") == 100.0
+
+
+def test_colour_sensing_samples_the_rendered_frame(tmp_path):
+    engine = project_from_blocks(tmp_path, {}, costume=True)
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    sprite = engine.project.sprites[0]
+    from pydartsnut_scratch import blocks
+
+    def sample(opcode, **inputs):
+        return blocks.REPORTERS[opcode](engine, sprite, {"inputs": inputs, "fields": {}})
+
+    ball = [1, [9, "#3366cc"]]
+    assert sample("sensing_touchingcolor", COLOR=ball) is True
+    assert sample("sensing_touchingcolor", COLOR=[1, [9, "#ff0000"]]) is False
+    assert sample("sensing_coloristouchingcolor", COLOR=ball, COLOR2=ball) is True
+    assert sample("sensing_coloristouchingcolor", COLOR=ball, COLOR2=[1, [9, "#ff0000"]]) is False
+
+
+def test_ask_shows_the_question_without_blocking(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    blocks = {
+        "hat": HAT | {"next": "ask"},
+        "ask": block("sensing_askandwait", next="after", parent="hat",
+                     inputs={"QUESTION": [1, [10, "name?"]]}),
+        "after": block("data_setvariableto", parent="ask",
+                       inputs={"VALUE": [1, [10, "ran"]]},
+                       fields={"VARIABLE": ["done", "done"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"done": ["done", 0]})
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    sprite = engine.project.sprites[0]
+    assert engine.question == "name?"
+    assert sprite.variables["done"][1] == "ran", "the script ran on"
+    assert any("no keyboard" in record.getMessage() for record in caplog.records)

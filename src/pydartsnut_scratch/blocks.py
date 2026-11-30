@@ -24,19 +24,24 @@ def substack(block: dict, name: str = "SUBSTACK") -> str | None:
 
 
 def _value(engine, thread, block: dict, name: str, default: object = 0):
-    return engine.input_value(thread.target, block, name, default)
+    return engine.input_value(getattr(thread, "target", thread), block, name, default)
 
 
 def _number(engine, thread, block: dict, name: str, default: float = 0.0) -> float:
     return values.to_number(_value(engine, thread, block, name, default))
 
 
-def _choice(engine, thread, block: dict, name: str, default: object = "") -> str:
-    """A menu value: a field when the block has one, else an input."""
+def _choice(engine, target, block: dict, name: str, default: object = "") -> str:
+    """A menu value: a field when the block has one, else an input.
+
+    `target` is whatever the caller has: a thread owns one, a reporter is
+    handed one.
+    """
     field = block.get("fields", {}).get(name)
     if field:
         return values.to_string(field[0]).strip().lower()
-    return values.to_string(_value(engine, thread, block, name, default)).strip().lower()
+    target = getattr(target, "target", target)
+    return values.to_string(_value(engine, target, block, name, default)).strip().lower()
 
 
 # A `run without screen refresh` body still has to end somewhere; this is how
@@ -381,6 +386,20 @@ def broadcast(engine, thread, block_id, block) -> bool:
     name = values.to_string(_value(engine, thread, block, "BROADCAST_INPUT", ""))
     engine.start_broadcast(name)
     return False
+
+
+def broadcastandwait(engine, thread, block_id, block) -> bool:
+    if thread.waiter == block_id:
+        thread.waiter = None
+        return False
+    name = values.to_string(_value(engine, thread, block, "BROADCAST_INPUT", ""))
+    started = engine.start_broadcast(name)
+    if not started:
+        return False
+    thread.waiter = block_id
+    thread.waiting_on = started
+    thread.rewind(block_id)
+    return True
 
 
 # --- control -----------------------------------------------------------------
@@ -747,6 +766,184 @@ def listcontents(engine, target, block) -> object:
     )
 
 
+_MATH_OPERATIONS = {
+    "abs": abs,
+    "floor": math.floor,
+    "ceiling": math.ceil,
+    "sqrt": lambda x: math.sqrt(x) if x >= 0 else float("nan"),
+    "sin": lambda x: round(math.sin(math.radians(x)), 10),
+    "cos": lambda x: round(math.cos(math.radians(x)), 10),
+    "tan": lambda x: round(math.tan(math.radians(x)), 10)
+    if math.cos(math.radians(x)) != 0
+    else float("inf"),
+    "asin": lambda x: math.degrees(math.asin(x)) if -1 <= x <= 1 else float("nan"),
+    "acos": lambda x: math.degrees(math.acos(x)) if -1 <= x <= 1 else float("nan"),
+    "atan": lambda x: math.degrees(math.atan(x)),
+    "ln": lambda x: math.log(x) if x > 0 else float("-inf"),
+    "log": lambda x: math.log10(x) if x > 0 else float("-inf"),
+    "e ^": lambda x: math.exp(x),
+    "10 ^": lambda x: 10**x,
+}
+
+
+def mathop(engine, target, block) -> object:
+    operation = values.to_string(engine.input_value(target, block, "OPERATOR", "abs")).lower()
+    function = _MATH_OPERATIONS.get(operation)
+    if function is None:
+        return 0
+    try:
+        return function(values.to_number(engine.input_value(target, block, "NUM", 0)))
+    except (OverflowError, ValueError):
+        return float("nan")
+
+
+def letter_of(engine, target, block) -> str:
+    text = values.to_string(engine.input_value(target, block, "STRING", ""))
+    index = values.to_number(engine.input_value(target, block, "LETTER", 1))
+    if not text or not math.isfinite(index):
+        return ""
+    index = round(index)
+    return text[index - 1] if 1 <= index <= len(text) else ""
+
+
+def _current(menu: str) -> object:
+    import datetime
+
+    now = datetime.datetime.now()
+    return {
+        "year": now.year,
+        "month": now.month,
+        "date": now.day,
+        "dayofweek": (now.weekday() + 1) % 7 + 1,
+        "hour": now.hour,
+        "minute": now.minute,
+        "second": now.second,
+    }.get(menu, 0)
+
+
+def _sensing_target(engine, target, block):
+    wanted = _choice(engine, target, block, "OBJECT", "_stage_")
+    if wanted in ("_stage_", "stage"):
+        return engine.project.stage
+    return next(
+        (sprite for sprite in engine.project.sprites if sprite.name.lower() == wanted), None
+    )
+
+
+def distance_to(engine, target, block) -> float:
+    other = _sensing_target(engine, target, block)
+    if other is None:
+        return 10000.0
+    return math.hypot(other.x - target.x, other.y - target.y)
+
+
+def sensing_of(engine, target, block) -> object:
+    asked = _choice(engine, target, block, "PROPERTY", "x position")
+    target = _sensing_target(engine, target, block)
+    if target is None:
+        return 0
+    prop = asked
+    if target.is_stage:
+        return {
+            "background #": target.current_costume + 1,
+            "backdrop #": target.current_costume + 1,
+            "backdrop name": target.costume.name if target.costume else "",
+            "volume": 100,
+        }.get(prop, 0)
+    return {
+        "x position": target.x,
+        "y position": target.y,
+        "direction": target.direction,
+        "costume #": target.current_costume + 1,
+        "costume name": target.costume.name if target.costume else "",
+        "size": target.size,
+        "volume": 100,
+    }.get(prop, 0)
+
+
+def _parse_colour(text: str) -> tuple[int, int, int] | None:
+    digits = text.strip().lstrip("#")
+    if len(digits) != 6:
+        return None
+    try:
+        return int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
+    except ValueError:
+        return None
+
+
+def _near(pixel, colour, tolerance: int = 8) -> bool:
+    return all(abs(int(a) - b) <= tolerance for a, b in zip(pixel, colour))
+
+
+def _sprite_pixel_box(engine, sprite) -> tuple[int, int, int, int] | None:
+    """The sprite's bounds as a half-open pixel box on the rendered panel."""
+    bounds = sprite_bounds(sprite)
+    if bounds is None or not sprite.visible:
+        return None
+    from .renderer import stage_to_px
+
+    left, bottom, right, top = bounds
+    x0, y0 = stage_to_px(left, top)
+    x1, y1 = stage_to_px(right, bottom)
+    return (max(int(x0), 0), max(int(y0), 0), min(int(x1) + 1, 128), min(int(y1) + 1, 96))
+
+
+def touching_colour(engine, target, block) -> bool:
+    colour = _parse_colour(values.to_string(_value(engine, target, block, "COLOR", "")))
+    frame = engine.last_frame()
+    box = _sprite_pixel_box(engine, target)
+    if colour is None or frame is None or box is None:
+        return False
+    width = 128
+    x0, y0, x1, y1 = box
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            offset = (y * width + x) * 3
+            if _near(frame[offset : offset + 3], colour):
+                return True
+    return False
+
+
+def colour_touching_colour(engine, target, block) -> bool:
+    want = _parse_colour(values.to_string(_value(engine, target, block, "COLOR", "")))
+    want2 = _parse_colour(values.to_string(_value(engine, target, block, "COLOR2", "")))
+    frame = engine.last_frame()
+    box = _sprite_pixel_box(engine, target)
+    if want is None or want2 is None or frame is None or box is None:
+        return False
+    width = 128
+    x0, y0, x1, y1 = box
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            offset = (y * width + x) * 3
+            if not _near(frame[offset : offset + 3], want):
+                continue
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    nx, ny = x + dx, y + dy
+                    if not (x0 - 1 <= nx <= x1 and y0 - 1 <= ny <= y1):
+                        continue
+                    other = (ny * width + nx) * 3
+                    if _near(frame[other : other + 3], want2):
+                        return True
+    return False
+
+
+def askandwait(engine, thread, block_id, block) -> bool:
+    """There is no keyboard on the panel, so the question is shown and the
+    script runs on with an empty answer rather than hanging forever."""
+    question = values.to_string(_value(engine, thread, block, "QUESTION", ""))
+    engine.question = question
+    thread.target.bubble = question
+    engine.warn("ask and wait: the panel has no keyboard, so the answer stays empty")
+    return False
+
+
+def setdragmode(engine, thread, block_id, block) -> bool:
+    engine.drag_mode = _choice(engine, thread, block, "DRAG_MODE", "normal")
+    return False
+
+
 def variable(engine, target, block) -> object:
     entry = find_variable(engine, target, block)
     return entry[1] if entry is not None else 0
@@ -841,6 +1038,12 @@ BLOCKS = {
     "control_delete_this_clone": delete_this_clone,
     "control_clear_counter": clear_counter,
     "control_incr_counter": incr_counter,
+    "event_broadcastandwait": broadcastandwait,
+    "sensing_resettimer": lambda engine, thread, block_id, block: (
+        setattr(engine, "timer_origin", engine.time) or False
+    ),
+    "sensing_askandwait": askandwait,
+    "sensing_setdragmode": setdragmode,
     "data_setvariableto": setvariableto,
     "data_changevariableby": changevariableby,
     "data_showvariable": showvariable,
@@ -859,6 +1062,9 @@ REPORTERS = {
     "motion_yposition": lambda engine, target, block: target.y,
     "motion_direction": lambda engine, target, block: target.direction,
     "control_get_counter": lambda engine, target, block: engine.counter,
+    "sensing_mousex": lambda engine, target, block: (
+        engine.inputs.pointer[0] if engine.inputs.pointer else 0
+    ),
     "looks_size": lambda engine, target, block: target.size,
     "looks_backdropnumbername": lambda engine, target, block: (
         engine.project.stage.current_costume + 1
@@ -904,4 +1110,29 @@ REPORTERS = {
     "operator_and": operator_and,
     "operator_or": operator_or,
     "operator_not": operator_not,
+    "operator_join": lambda engine, target, block: (
+        values.to_string(engine.input_value(target, block, "STRING1", ""))
+        + values.to_string(engine.input_value(target, block, "STRING2", ""))
+    ),
+    "operator_length": lambda engine, target, block: len(
+        values.to_string(engine.input_value(target, block, "STRING", ""))
+    ),
+    "operator_letter_of": letter_of,
+    "operator_contains": lambda engine, target, block: (
+        values.to_string(engine.input_value(target, block, "STRING2", "")).lower()
+        in values.to_string(engine.input_value(target, block, "STRING1", "")).lower()
+    ),
+    "operator_mathop": mathop,
+    "sensing_timer": lambda engine, target, block: engine.timer(),
+    "sensing_answer": lambda engine, target, block: engine.answer,
+    "sensing_username": lambda engine, target, block: "",
+    "sensing_loudness": lambda engine, target, block: 0,
+    "sensing_loud": lambda engine, target, block: False,
+    "sensing_current": lambda engine, target, block: _current(
+        values.to_string(engine.input_value(target, block, "CURRENTMENU", "year")).lower()
+    ),
+    "sensing_distanceto": distance_to,
+    "sensing_of": sensing_of,
+    "sensing_touchingcolor": touching_colour,
+    "sensing_coloristouchingcolor": colour_touching_colour,
 }
