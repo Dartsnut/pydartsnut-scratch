@@ -31,6 +31,14 @@ def _number(engine, thread, block: dict, name: str, default: float = 0.0) -> flo
     return values.to_number(_value(engine, thread, block, name, default))
 
 
+def _choice(engine, thread, block: dict, name: str, default: object = "") -> str:
+    """A menu value: a field when the block has one, else an input."""
+    field = block.get("fields", {}).get(name)
+    if field:
+        return values.to_string(field[0]).strip().lower()
+    return values.to_string(_value(engine, thread, block, name, default)).strip().lower()
+
+
 def _wrap_direction(degrees: float) -> float:
     return ((degrees + 179.0) % 360.0) - 179.0
 
@@ -251,8 +259,114 @@ def sayforsecs(engine, thread, block_id, block) -> bool:
     return True
 
 
+_EFFECT_LIMITS = {
+    "color": (-100.0, 100.0),
+    "fisheye": (-100.0, 100.0),
+    "whirl": (-100.0, 100.0),
+    "pixelate": (-100.0, 100.0),
+    "mosaic": (0.0, 100.0),
+    "brightness": (-100.0, 100.0),
+    "ghost": (0.0, 100.0),
+}
+
+
+def _effect(engine, thread, block) -> str | None:
+    name = _choice(engine, thread, block, "EFFECT", "ghost")
+    return name if name in _EFFECT_LIMITS else None
+
+
+def _store_effect(target, name: str, value: float) -> None:
+    low, high = _EFFECT_LIMITS[name]
+    target.effects[name] = min(max(value, low), high)
+
+
 def seteffect(engine, thread, block_id, block) -> bool:
-    return False  # ghosting is out of tracer scope
+    name = _effect(engine, thread, block)
+    if name is not None:
+        _store_effect(thread.target, name, _number(engine, thread, block, "VALUE"))
+    return False
+
+
+def changeeffectby(engine, thread, block_id, block) -> bool:
+    name = _effect(engine, thread, block)
+    if name is not None:
+        target = thread.target
+        _store_effect(target, name, target.effects.get(name, 0.0) + _number(engine, thread, block, "VALUE"))
+    return False
+
+
+def cleargraphiceffects(engine, thread, block_id, block) -> bool:
+    thread.target.effects.clear()
+    return False
+
+
+def setsizeto(engine, thread, block_id, block) -> bool:
+    thread.target.size = max(_number(engine, thread, block, "SIZE"), 0.0)
+    return False
+
+
+def changesizeby(engine, thread, block_id, block) -> bool:
+    target = thread.target
+    target.size = max(target.size + _number(engine, thread, block, "CHANGE"), 0.0)
+    return False
+
+
+def show(engine, thread, block_id, block) -> bool:
+    thread.target.visible = True
+    return False
+
+
+def hide(engine, thread, block_id, block) -> bool:
+    thread.target.visible = False
+    return False
+
+
+def _move_layer(engine, thread, steps: int) -> None:
+    """Shift a sprite within the draw order; the stage is never in that list."""
+    sprites = engine.project.sprites
+    sprite = thread.target
+    if sprite not in sprites:
+        return
+    index = sprites.index(sprite)
+    sprites.pop(index)
+    sprites.insert(min(max(index + steps, 0), len(sprites)), sprite)
+
+
+def gotofrontback(engine, thread, block_id, block) -> bool:
+    where = _choice(engine, thread, block, "FRONT_BACK", "front")
+    _move_layer(engine, thread, 1 if where == "front" else -len(engine.project.sprites))
+    return False
+
+
+def goforwardbackwardlayers(engine, thread, block_id, block) -> bool:
+    _move_layer(engine, thread, int(_number(engine, thread, block, "NUM")))
+    return False
+
+
+def switchbackdropto(engine, thread, block_id, block) -> bool:
+    engine.switch_backdrop(_value(engine, thread, block, "BACKDROP", 0))
+    return False
+
+
+def nextbackdrop(engine, thread, block_id, block) -> bool:
+    stage = engine.project.stage
+    if not stage.costumes:
+        return False
+    engine.switch_backdrop((stage.current_costume + 1) % len(stage.costumes) + 1)
+    return False
+
+
+def switchbackdroptoandwait(engine, thread, block_id, block) -> bool:
+    if thread.waiter == block_id:
+        thread.waiter = None
+        return False
+    started = engine.switch_backdrop(_value(engine, thread, block, "BACKDROP", 0))
+    if not started:
+        return False
+    thread.waiter = block_id
+    thread.waiting_on = started
+    thread.rewind(block_id)
+    return True
 
 
 # --- events ------------------------------------------------------------------
@@ -446,6 +560,18 @@ BLOCKS = {
     "looks_sayforsecs": sayforsecs,
     "looks_think": say,  # same balloon; the tracer does not distinguish think
     "looks_seteffectto": seteffect,
+    "looks_changeeffectby": changeeffectby,
+    "looks_cleargraphiceffects": cleargraphiceffects,
+    "looks_setsizeto": setsizeto,
+    "looks_changesizeby": changesizeby,
+    "looks_show": show,
+    "looks_hide": hide,
+    "looks_gotofrontback": gotofrontback,
+    "looks_goforwardbackwardlayers": goforwardbackwardlayers,
+    "looks_switchbackdropto": switchbackdropto,
+    "looks_nextbackdrop": nextbackdrop,
+    "looks_switchbackdroptoandwait": switchbackdroptoandwait,
+    "looks_thinkforsecs": sayforsecs,
     "event_broadcast": broadcast,
     "control_forever": forever,
     "control_repeat": repeat,
@@ -462,6 +588,13 @@ REPORTERS = {
     "motion_xposition": lambda engine, target, block: target.x,
     "motion_yposition": lambda engine, target, block: target.y,
     "motion_direction": lambda engine, target, block: target.direction,
+    "looks_size": lambda engine, target, block: target.size,
+    "looks_backdropnumbername": lambda engine, target, block: (
+        engine.project.stage.current_costume + 1
+        if values.to_string(engine.input_value(target, block, "NUMBER_NAME", "number")).lower()
+        == "number"
+        else (engine.project.stage.costume.name if engine.project.stage.costume else "")
+    ),
     "looks_costumenumbername": lambda engine, target, block: (
         target.current_costume + 1
         if values.to_string(engine.input_value(target, block, "NUMBER_NAME", "number")).lower()

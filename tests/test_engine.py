@@ -50,7 +50,11 @@ BALL_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="20" 
 
 
 def project_from_blocks(
-    tmp_path: Path, blocks: dict, name: str = "Tester", costume: bool = False
+    tmp_path: Path,
+    blocks: dict,
+    name: str = "Tester",
+    costume: bool = False,
+    variables: dict | None = None,
 ) -> Engine:
     costumes = (
         [{"name": "ball", "md5ext": "ball.svg", "rotationCenterX": 10, "rotationCenterY": 10}]
@@ -71,7 +75,7 @@ def project_from_blocks(
             {
                 "isStage": False,
                 "name": name,
-                "variables": {},
+                "variables": variables or {},
                 "blocks": blocks,
                 "costumes": costumes,
                 "currentCostume": 0,
@@ -365,3 +369,157 @@ def test_position_setters_and_changers_agree(tmp_path):
     engine.tick()
     engine.tick()
     assert (sprite.x, sprite.y) == (15.0, -30.0)
+
+
+def test_effects_compose_and_clear(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "colour"},
+        "colour": block("looks_seteffectto", next="twice", parent="hat",
+                        inputs={"VALUE": [1, [4, "30"]]}, fields={"EFFECT": ["color", None]}),
+        "twice": block("looks_changeeffectby", next="ghost", parent="colour",
+                       inputs={"VALUE": [1, [4, "90"]]}, fields={"EFFECT": ["color", None]}),
+        "ghost": block("looks_seteffectto", next="clear", parent="twice",
+                       inputs={"VALUE": [1, [4, "50"]]}, fields={"EFFECT": ["ghost", None]}),
+        "clear": block("looks_cleargraphiceffects", parent="ghost"),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert sprite.effects == {}, "clearing removes every effect at once"
+    assert sprite.effects.get("ghost", 0) == 0
+
+
+def test_change_effect_accumulates_and_clamps(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "more"},
+        "more": block("looks_changeeffectby", next="more_again", parent="hat",
+                      inputs={"VALUE": [1, [4, "90"]]}, fields={"EFFECT": ["brightness", None]}),
+        "more_again": block("looks_changeeffectby", parent="more",
+                            inputs={"VALUE": [1, [4, "90"]]}, fields={"EFFECT": ["brightness", None]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert engine.project.sprites[0].effects["brightness"] == 100.0
+
+
+def test_size_and_visibility_reporters_track_their_blocks(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "bigger"},
+        "bigger": block("looks_changesizeby", next="hide", parent="hat",
+                        inputs={"CHANGE": [1, [4, "40"]]}),
+        "hide": block("looks_hide", parent="bigger"),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.tick()
+    engine.tick()
+    assert sprite.size == 140.0
+    assert sprite.visible is False
+
+
+def test_layer_blocks_reorder_the_draw_list(tmp_path):
+    from pydartsnut_scratch.project import Target
+
+    cases = [
+        ("looks_goforwardbackwardlayers", {"NUM": [1, [4, "1"]]}, {}, ["B", "A"]),
+        ("looks_gotofrontback", {}, {"FRONT_BACK": ["back", None]}, ["A", "B"]),
+        ("looks_gotofrontback", {}, {"FRONT_BACK": ["front", None]}, ["B", "A"]),
+    ]
+    for index, (opcode, inputs, fields, expected) in enumerate(cases):
+        blocks = {"hat": HAT | {"next": "move"},
+                  "move": block(opcode, parent="hat", inputs=inputs, fields=fields)}
+        path = tmp_path / str(index)
+        path.mkdir()
+        engine = project_from_blocks(path, blocks, name="A")
+        engine.project.sprites.append(Target("B", layer_order=2))
+        engine.green_flag()
+        engine.tick()
+        engine.tick()
+        assert [sprite.name for sprite in engine.project.sprites] == expected, opcode
+
+
+def _two_backdrops(engine) -> None:
+    from pydartsnut_scratch.costume import load_costume
+
+    entry = {"md5ext": "ball.svg", "rotationCenterX": 10, "rotationCenterY": 10}
+    engine.project.stage.costumes = [
+        load_costume({"name": name, **entry}, {"ball.svg": BALL_SVG})
+        for name in ("day", "night")
+    ]
+
+
+def _backdrop_hat(stage, body: dict) -> None:
+    stage.blocks = {
+        "when": {
+            "opcode": "event_whenbackdropswitchesto",
+            "next": next(iter(body)),
+            "parent": None,
+            "inputs": {},
+            "fields": {"BACKDROP": ["night", None]},
+            "shadow": False,
+            "topLevel": True,
+            "x": 0,
+            "y": 0,
+        },
+        **body,
+    }
+
+
+MARK = {
+    "mark": block("data_setvariableto",
+                  inputs={"VALUE": [1, [10, "night"]]},
+                  fields={"VARIABLE": ["score", "score"]}),
+}
+
+
+def test_backdrop_switch_moves_the_stage_and_fires_its_hat(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "swap"},
+        "swap": block("looks_switchbackdropto", parent="hat",
+                      inputs={"BACKDROP": [1, [10, "night"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks)
+    _two_backdrops(engine)
+    stage = engine.project.stage
+    _backdrop_hat(stage, MARK)
+    engine.green_flag()
+    for _ in range(3):
+        engine.tick()
+    assert stage.costume.name == "night"
+    assert engine.backdrop_generation == 1
+    assert stage.variables["score"][1] == "night", "the backdrop hat ran"
+
+
+def test_switch_backdrop_and_wait_holds_until_its_hat_finishes(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "swap"},
+        "swap": block("looks_switchbackdroptoandwait", next="after", parent="hat",
+                      inputs={"BACKDROP": [1, [10, "night"]]}),
+        "after": block("data_setvariableto", parent="swap",
+                       inputs={"VALUE": [1, [10, "after"]]},
+                       fields={"VARIABLE": ["after", "after"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"after": ["after", 0]})
+    sprite = engine.project.sprites[0]
+    _two_backdrops(engine)
+    stage = engine.project.stage
+    _backdrop_hat(stage, {
+        "snooze": block("control_wait", next="mark",
+                        inputs={"DURATION": [1, [4, "0.5"]]}),
+        **MARK,
+    })
+    engine.green_flag()
+    for _ in range(4):
+        engine.tick()
+    assert stage.costume.name == "night"
+    assert stage.variables["score"][1] == 0, "the hat is still asleep"
+    assert sprite.variables["after"][1] == 0, "and wait is holding"
+    for _ in range(25):
+        engine.tick()
+    assert stage.variables["score"][1] == "night", "the hat finished"
+    assert sprite.variables["after"][1] == "after", "and wait released"

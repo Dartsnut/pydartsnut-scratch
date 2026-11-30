@@ -113,6 +113,76 @@ def point_in_sprite(sprite: Target, x: float, y: float) -> bool:
     return left <= x <= right and bottom <= y <= top
 
 
+def _quantise_cell(effects: dict[str, float]) -> float:
+    """Pixelate and mosaic both trade resolution for blockiness; one knob does both."""
+    pixelate = max(effects.get("pixelate", 0.0), 0.0)
+    mosaic = max(effects.get("mosaic", 0.0), 0.0)
+    if pixelate <= 0 and mosaic <= 0:
+        return 1.0
+    return 1.0 + max(pixelate, mosaic) / 10.0
+
+
+def _quantise(renderer, image, source, rect, cell: float):
+    width = max(1, round(rect.width() / cell))
+    height = max(1, round(rect.height() / cell))
+    surface = skia.Surface(width, height)
+    small = surface.getCanvas()
+    small.clear(skia.ColorTRANSPARENT)
+    small.drawImageRect(image, source, skia.Rect.MakeWH(width, height), renderer._sampling,
+                        renderer._quantise_paint)
+    return (
+        surface.makeImageSnapshot(),
+        skia.Rect.MakeWH(width, height),
+        skia.Rect.MakeWH(rect.width(), rect.height()).makeOffset(rect.left(), rect.top()),
+    )
+
+
+def _colour_filter(effects: dict[str, float]):
+    """Brightness and colour as one 5x4 matrix, in Scratch's raster stage."""
+    brightness = effects.get("brightness", 0.0)
+    colour = effects.get("color", 0.0)
+    if not brightness and not colour:
+        return skia.ColorFilters.Matrix([
+            1.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 1.0, 0.0,
+        ])
+    shift = brightness * 2.55
+    matrix = _hue_matrix(colour / 200.0)
+    matrix[4] = matrix[9] = matrix[14] = shift
+    return skia.ColorFilters.Matrix(matrix)
+
+
+def _hue_matrix(turns: float) -> list[float]:
+    """Luminance-preserving hue rotation, as a skia 5x4 colour matrix."""
+    angle = turns * 2.0 * math.pi
+    cos, sin = math.cos(angle), math.sin(angle)
+    lr, lg, lb = 0.213, 0.715, 0.072
+    return [
+        lr + cos * (1 - lr) - sin * lr,
+        lg - cos * lg - sin * lg,
+        lb - cos * lb + sin * (1 - lb),
+        0.0,
+        0.0,
+        lr - cos * lr + sin * 0.143,
+        lg + cos * (1 - lg) + sin * 0.140,
+        lb - cos * lb - sin * 0.283,
+        0.0,
+        0.0,
+        lr - cos * lr - sin * (1 - lr),
+        lg - cos * lg + sin * lg,
+        lb + cos * (1 - lb) + sin * lb,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+    ]
+
+
 class Renderer:
     def __init__(self, project: Project) -> None:
         self.project = project
@@ -122,6 +192,7 @@ class Renderer:
         self._sampling = skia.SamplingOptions(skia.FilterMode.kNearest)
         self._text_paint = skia.Paint(AntiAlias=False, Color=skia.ColorBLACK)
         self._balloon_paint = skia.Paint(AntiAlias=False, Color=skia.ColorWHITE)
+        self._quantise_paint = skia.Paint(AntiAlias=False)
         self._outline_paint = skia.Paint(
             AntiAlias=False, Color=skia.ColorBLACK, Style=skia.Paint.kStroke_Style, StrokeWidth=1.0
         )
@@ -162,12 +233,30 @@ class Renderer:
         costume = sprite.costume
         if costume is None or not sprite.visible:
             return
+        effects = sprite.effects
+        ghost = effects.get("ghost", 0.0)
+        if ghost >= 100.0:
+            return
+        bulge = 1.0 + effects.get("fisheye", 0.0) / 100.0
+        if bulge <= 0.0:
+            return
         image = costume.image
         paint = self._paint
-        paint.setAlphaf(1.0)  # ghosting is out of tracer scope
-        factor = UNIT * sprite.size / 100.0 / costume.resolution
+        paint.setAlphaf((100.0 - ghost) / 100.0)
+        paint.setColorFilter(_colour_filter(effects))  # None clears the filter
+        factor = UNIT * sprite.size / 100.0 / costume.resolution * bulge
         center_x = costume.center[0] * costume.resolution
         center_y = costume.center[1] * costume.resolution
+        rect = skia.Rect.MakeLTRB(
+            -center_x * factor,
+            -center_y * factor,
+            (image.width() - center_x) * factor,
+            (image.height() - center_y) * factor,
+        )
+        source = skia.Rect.MakeWH(image.width(), image.height())
+        cell = _quantise_cell(effects)
+        if cell > 1:
+            image, source, rect = _quantise(self, image, source, rect, cell)
         canvas.save()
         canvas.translate(*stage_to_px(sprite.x, sprite.y))
         if sprite.rotation_style == "left-right":
@@ -175,18 +264,12 @@ class Renderer:
                 canvas.scale(-1.0, 1.0)
         elif sprite.rotation_style == "all around":
             canvas.rotate(90.0 - sprite.direction)
-        canvas.drawImageRect(
-            image,
-            skia.Rect.MakeWH(image.width(), image.height()),
-            skia.Rect.MakeLTRB(
-                -center_x * factor,
-                -center_y * factor,
-                (image.width() - center_x) * factor,
-                (image.height() - center_y) * factor,
-            ),
-            self._sampling,
-            paint,
-        )
+        # Whirl twists the sprite; a whole-sprite rotation is the approximation
+        # this renderer can make without a mesh.
+        whirl = effects.get("whirl", 0.0)
+        if whirl:
+            canvas.rotate(whirl)
+        canvas.drawImageRect(image, source, rect, self._sampling, paint)
         canvas.restore()
 
     def _draw_bubble(self, canvas: skia.Canvas, sprite: Target) -> None:

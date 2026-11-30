@@ -58,7 +58,17 @@ class Glide:
 
 
 class Thread:
-    __slots__ = ("done", "engine", "frames", "glide", "on_resume", "sleep_until", "target")
+    __slots__ = (
+        "done",
+        "engine",
+        "frames",
+        "glide",
+        "on_resume",
+        "sleep_until",
+        "target",
+        "waiter",
+        "waiting_on",
+    )
 
     def __init__(self, engine: Engine, target: Target, block_id: str | None) -> None:
         self.engine = engine
@@ -71,6 +81,12 @@ class Thread:
         # Set by a glide block: the interpolation belongs to the tick loop, not
         # to the block, so a sleeping thread still moves.
         self.glide: Glide | None = None
+        # Threads a `and wait` block is waiting for; the block re-enters each
+        # tick and lets go once all of them are done.
+        self.waiting_on: list = []
+        # The `and wait` block that is holding this thread, so its second entry
+        # knows the wait is over instead of starting the broadcast again.
+        self.waiter: str | None = None
         self.done = block_id is None
 
     def frame(self, block_id: str) -> Frame:
@@ -124,6 +140,7 @@ class Engine:
         self._last_buttons: dict[str, bool] = {}
         self._mouse_down = False
         self._frame: bytes | None = None
+        self.backdrop_generation = 0
 
     # --- control ---------------------------------------------------------
 
@@ -156,6 +173,9 @@ class Engine:
                     callback()
                 thread.on_resume.clear()
                 self._advance_glide(thread)
+                if thread.waiting_on and not all(child.done for child in thread.waiting_on):
+                    continue
+                thread.waiting_on = []
                 thread.step()
         self.threads = [thread for thread in self.threads if not thread.done]
 
@@ -175,7 +195,8 @@ class Engine:
 
     # --- hats ------------------------------------------------------------
 
-    def _start_hats(self, opcode: str, match=None, targets=None) -> None:
+    def _start_hats(self, opcode: str, match=None, targets=None) -> list[Thread]:
+        started = []
         for target in targets if targets is not None else self.project.targets():
             for block in target.blocks.values():
                 if block.get("opcode") != opcode or block.get("shadow"):
@@ -184,16 +205,36 @@ class Engine:
                     continue
                 if match is not None and not match(block):
                     continue
-                self.threads.append(Thread(self, target, block.get("next")))
+                thread = Thread(self, target, block.get("next"))
+                self.threads.append(thread)
+                started.append(thread)
+        return started
 
-    def start_broadcast(self, name: str) -> None:
+    def start_broadcast(self, name: str) -> list[Thread]:
         wanted = name.strip().lower()
 
         def match(block: dict) -> bool:
             field = block.get("fields", {}).get("BROADCAST_OPTION")
             return bool(field) and to_string(field[0]).strip().lower() == wanted
 
-        self._start_hats("event_whenbroadcastreceived", match)
+        return self._start_hats("event_whenbroadcastreceived", match)
+
+    def switch_backdrop(self, choice: object) -> list[Thread]:
+        """Point the stage at a costume, then fire the backdrop hats it wakes."""
+        from .blocks import set_costume
+
+        stage = self.project.stage
+        set_costume(stage, choice)
+        self.backdrop_generation += 1
+        return self.start_backdrop_hats(stage.costume.name if stage.costume else "")
+
+    def start_backdrop_hats(self, name: str) -> list[Thread]:
+        wanted = name.strip().lower()
+
+        def match(block: dict) -> bool:
+            return _field(block, "BACKDROP").strip().lower() == wanted
+
+        return self._start_hats("event_whenbackdropswitchesto", match)
 
     def _poll_hats(self) -> None:
         buttons = self.inputs.buttons

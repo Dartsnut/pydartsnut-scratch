@@ -30,6 +30,7 @@ class Target:
     blocks: dict[str, dict] = field(default_factory=dict)
     variables: dict[str, list] = field(default_factory=dict)
     bubble: str = ""
+    effects: dict[str, float] = field(default_factory=dict)
     _saved: tuple | None = None
 
     @property
@@ -48,6 +49,7 @@ class Target:
             self.visible,
             self.current_costume,
             self.bubble,
+            dict(self.effects),
             {key: [entry[0], entry[1]] for key, entry in self.variables.items()},
         )
 
@@ -62,8 +64,10 @@ class Target:
             self.visible,
             self.current_costume,
             self.bubble,
+            effects,
             variables,
         ) = self._saved
+        self.effects = dict(effects)
         self.variables = {key: [entry[0], entry[1]] for key, entry in variables.items()}
 
 
