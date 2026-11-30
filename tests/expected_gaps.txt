@@ -1,7 +1,4 @@
 argument_reporter_boolean
 argument_reporter_string_number
-event_whengreaterthan
-event_whenstageclicked
-event_whentouchingobject
 procedures_call
 procedures_definition

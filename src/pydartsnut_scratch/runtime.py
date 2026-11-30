@@ -22,6 +22,9 @@ HATS = frozenset(
         "event_whenthisspriteclicked",
         "control_start_as_clone",
         "event_whenbackdropswitchesto",
+        "event_whengreaterthan",
+        "event_whenstageclicked",
+        "event_whentouchingobject",
     }
 )
 
@@ -145,6 +148,8 @@ class Engine:
         self._warned: set[str] = set()
         self._last_buttons: dict[str, bool] = {}
         self._mouse_down = False
+        # Edge state for the condition-polled hats (timer, touching a sprite).
+        self._hat_state: dict[tuple[str, str], bool] = {}
         self._frame: bytes | None = None
         self.backdrop_generation = 0
         self.counter = 0
@@ -324,7 +329,36 @@ class Engine:
             for sprite in self.project.sprites:
                 if point_in_sprite(sprite, x, y):
                     self._start_hats("event_whenthisspriteclicked", targets=[sprite])
+            self._start_hats("event_whenstageclicked")
         self._mouse_down = down
+        self._poll_condition_hats()
+
+    def _poll_condition_hats(self) -> None:
+        """Hats that fire when their own condition goes from false to true."""
+        for target in self.project.targets():
+            for block_id, block in target.blocks.items():
+                opcode = block.get("opcode")
+                if opcode == "event_whengreaterthan":
+                    current = self.greater_than(target, block)
+                elif opcode == "event_whentouchingobject":
+                    current = bool(impl.touching(self, target, block))
+                else:
+                    continue
+                key = (target.name, block_id)
+                if current and not self._hat_state.get(key):
+                    self.threads.append(Thread(self, target, block.get("next")))
+                self._hat_state[key] = current
+
+    def greater_than(self, target: Target, block: dict) -> bool:
+        from . import values
+
+        which = _field(block, "WHENGREATERTHANMENU").strip().lower()
+        limit = values.to_number(self.input_value(target, block, "VALUE", 0))
+        if which == "timer":
+            return self.timer() > limit
+        if which == "loudness":
+            return 0 > limit  # there is no microphone; loudness reads 0
+        return False
 
     # --- block dispatch --------------------------------------------------
 

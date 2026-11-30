@@ -974,3 +974,75 @@ def test_play_untildone_waits_for_the_sound_length(tmp_path, caplog):
         engine.tick()
     assert str(engine.project.sprites[0].variables["done"][1]) == "1"
     assert any("no audio sink" in record.getMessage() for record in caplog.records)
+
+
+def hat(opcode, body, fields=None, inputs=None):
+    return {
+        "opcode": opcode,
+        "next": body,
+        "parent": None,
+        "inputs": inputs or {},
+        "fields": fields or {},
+        "shadow": False,
+        "topLevel": True,
+        "x": 0,
+        "y": 0,
+    }
+
+
+MARK_ALIVE = {
+    "fired": block("data_changevariableby",
+                   inputs={"VALUE": [1, [4, "1"]]},
+                   fields={"VARIABLE": ["fired", "fired"]}),
+}
+
+
+def test_when_timer_greater_than_fires_once_per_crossing(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": None},
+        "when": hat("event_whengreaterthan", "fired",
+                    fields={"WHENGREATERTHANMENU": ["timer", None]},
+                    inputs={"VALUE": [1, [4, "0.1"]]}),
+        **MARK_ALIVE,
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"fired": ["fired", 0]})
+    engine.green_flag()
+    for _ in range(20):
+        engine.tick()
+    assert float(engine.project.sprites[0].variables["fired"][1]) == 1
+    for _ in range(20):
+        engine.tick()
+    assert float(engine.project.sprites[0].variables["fired"][1]) == 1, "no second crossing"
+
+
+def test_when_stage_clicked_fires_on_a_click_inside_the_stage(tmp_path):
+    blocks = {"hat": HAT | {"next": None}, "when": hat("event_whenstageclicked", "fired"), **MARK_ALIVE}
+    engine = project_from_blocks(tmp_path, blocks, variables={"fired": ["fired", 0]})
+    engine.green_flag()
+    engine.tick()
+    engine.inputs.pointer = (0.0, 0.0)
+    engine.inputs.mouse_down = True
+    engine.tick()
+    engine.tick()
+    assert float(engine.project.sprites[0].variables["fired"][1]) == 1
+
+
+def test_when_touching_object_hat_needs_a_rising_edge(tmp_path):
+    blocks = {"hat": HAT | {"next": None}, "when": hat("event_whentouchingobject", "fired",
+                                                       inputs={"TOUCHINGOBJECTMENU": [1, [11, "ghost"]]}),
+              **MARK_ALIVE}
+    engine = project_from_blocks(
+        tmp_path, blocks, costume=True, variables={"fired": ["fired", 0]}
+    )
+    from pydartsnut_scratch.project import Target
+
+    ghost = Target("ghost", x=500.0, y=500.0, costumes=engine.project.sprites[0].costumes)
+    engine.project.sprites.append(ghost)
+    engine.green_flag()
+    for _ in range(3):
+        engine.tick()
+    assert float(engine.project.sprites[0].variables["fired"][1]) == 0, "nothing is touching yet"
+    ghost.x, ghost.y = 0.0, 0.0
+    for _ in range(3):
+        engine.tick()
+    assert float(engine.project.sprites[0].variables["fired"][1]) == 1, "the touch fired the hat"
