@@ -330,9 +330,10 @@ class Renderer:
     def ink_mask(self, sprite: Target, unit: float = UNIT) -> np.ndarray | None:
         """The sprite's silhouette as ink on a lattice of `unit` stage units.
 
-        Ink is `alpha > 0`, scratch-render's silhouette rule (ADR-0004), so a
-        texel any part of the sprite covered is ink: the sprite's reach is up to
-        one texel past its true edge, and nothing inside it is missed.
+        Ink is `alpha > 0` on a texel taken at its centre, scratch-render's
+        silhouette rule sampled on a coarser lattice (ADR-0004). So contact
+        reads late rather than early — 1.1 to 5.2 stage units on the corpus
+        costumes — and a shape thinner than a texel has no ink at all.
         """
         costume = sprite.costume
         if costume is None or costume.empty or not sprite.visible:
