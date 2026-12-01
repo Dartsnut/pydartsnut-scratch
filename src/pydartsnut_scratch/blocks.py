@@ -356,7 +356,10 @@ def gotofrontback(engine, thread, block_id, block) -> bool:
 
 
 def goforwardbackwardlayers(engine, thread, block_id, block) -> bool:
-    _move_layer(engine, thread, int(_number(engine, thread, block, "NUM")))
+    steps = int(_number(engine, thread, block, "NUM"))
+    if _choice(engine, thread, block, "FORWARD_BACKWARD", "forward") == "backward":
+        steps = -steps
+    _move_layer(engine, thread, steps)
     return False
 
 
@@ -604,6 +607,7 @@ def touching(engine, target, block) -> bool:
             and bounds[0] < other_bounds[2]
             and other_bounds[1] < bounds[3]
             and bounds[1] < other_bounds[3]
+            and engine.renderer.masks_overlap(target, other)
         ):
             return True
     return False
@@ -903,12 +907,15 @@ def touching_colour(engine, target, block) -> bool:
     colour = _parse_colour(values.to_string(_value(engine, target, block, "COLOR", "")))
     frame = engine.last_frame()
     box = _sprite_pixel_box(engine, target)
-    if colour is None or frame is None or box is None:
+    mask = engine.renderer.ink_mask(target)
+    if colour is None or frame is None or box is None or mask is None:
         return False
     width = 128
     x0, y0, x1, y1 = box
     for y in range(y0, y1):
         for x in range(x0, x1):
+            if not mask[y, x]:
+                continue
             offset = (y * width + x) * 3
             if _near(frame[offset : offset + 3], colour):
                 return True
@@ -1147,6 +1154,13 @@ def setdragmode(engine, thread, block_id, block) -> bool:
 
 
 def _mutation(target, block: dict) -> dict:
+    """A block's mutation: its own for a call, its prototype's for a definition.
+
+    Scratch writes the mutation onto the `procedures_call` block itself; only a
+    `procedures_definition` reaches its mutation through the prototype it holds.
+    """
+    if block.get("mutation"):
+        return block["mutation"]
     entry = block.get("inputs", {}).get("custom_block")
     if not entry or len(entry) < 2 or not isinstance(entry[1], str):
         return {}

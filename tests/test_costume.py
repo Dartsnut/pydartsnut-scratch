@@ -53,6 +53,20 @@ def test_png_costume_keeps_its_bitmap_resolution(tmp_path: Path):
     assert costume.resolution == 2.0
 
 
+def test_a_decompressed_png_survives_the_bytes_that_carried_it(tmp_path: Path):
+    """`MakeFromEncoded` is lazy and borrows its buffer: a costume must not go
+    blank when the archive's bytes are collected after load."""
+    import gc
+
+    surface = skia.Surface(32, 16)
+    surface.getCanvas().clear(skia.ColorRED)
+    png = bytes(surface.makeImageSnapshot().encodeToData(skia.kPNG, 100))
+    costume = load_costume({"name": "bitmap", "md5ext": "c.png"}, {"c.png": png})
+    del png
+    gc.collect()
+    assert costume.image.toarray()[..., 3].max() == 255, "a decoded costume owns its pixels"
+
+
 def test_missing_asset_is_reported_not_crashed(tmp_path: Path):
 
     project = {
@@ -69,3 +83,17 @@ def test_missing_asset_is_reported_not_crashed(tmp_path: Path):
         archive.writestr("project.json", json.dumps(project))
     with pytest.raises(ProjectError, match="missing asset"):
         load(path)
+
+
+def test_rotation_centre_is_image_pixels_not_stage_units(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from pydartsnut_scratch.renderer import sprite_bounds
+
+    surface = skia.Surface(64, 32)
+    surface.getCanvas().clear(skia.ColorRED)
+    png = bytes(surface.makeImageSnapshot().encodeToData(skia.kPNG, 100))
+    entry = {"name": "b", "md5ext": "c.png", "bitmapResolution": 2, "rotationCenterX": 0, "rotationCenterY": 0}
+    costume = load_costume(entry, {"c.png": png})
+    sprite = SimpleNamespace(costume=costume, size=100.0, x=10.0, y=20.0, rotation_style="don't rotate", direction=90.0)
+    assert sprite_bounds(sprite) == (10.0, 4.0, 42.0, 20.0)  # top-left anchored, 32x16 units

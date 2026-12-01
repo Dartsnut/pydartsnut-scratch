@@ -22,7 +22,7 @@ class Costume:
     name: str
     image: skia.Image
     resolution: float  # image pixels per stage unit (Scratch's bitmapResolution)
-    center: tuple[float, float]  # rotation centre in stage units
+    center: tuple[float, float]  # rotation centre in image pixels, as sb3 stores it
     # A costume with no pixels at all — an empty SVG in the editor is a real
     # costume there, and it draws nothing. Refusing the whole project over one
     # would leave a usable project unopenable.
@@ -43,9 +43,9 @@ def load_costume(entry: dict, assets: dict[str, bytes]) -> Costume:
     center_x = entry.get("rotationCenterX")
     center_y = entry.get("rotationCenterY")
     if center_x is None:
-        center_x = image.width() / resolution / 2
+        center_x = image.width() / 2
     if center_y is None:
-        center_y = image.height() / resolution / 2
+        center_y = image.height() / 2
     return Costume(name, image, resolution, (float(center_x), float(center_y)), empty)
 
 
@@ -62,7 +62,15 @@ def _rasterise(md5ext: str, data: bytes, name: str) -> skia.Image | None:
     image = skia.Image.MakeFromEncoded(data)
     if image is None:
         raise CostumeError(f"costume {name!r} is not a decodable image")
-    return image
+    # `MakeFromEncoded` returns a lazy image that borrows the encoded buffer:
+    # once the archive's bytes are collected the decode reads freed memory and
+    # every PNG costume comes back blank. Materialise it onto a surface so the
+    # pixels are ours.
+    surface = skia.Surface(image.width(), image.height())
+    canvas = surface.getCanvas()
+    canvas.clear(skia.ColorTRANSPARENT)
+    canvas.drawImage(image, 0, 0)
+    return surface.makeImageSnapshot()
 
 
 def _rasterise_svg(data: bytes, name: str) -> skia.Image | None:

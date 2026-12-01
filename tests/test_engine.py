@@ -427,6 +427,18 @@ def test_layer_blocks_reorder_the_draw_list(tmp_path):
 
     cases = [
         ("looks_goforwardbackwardlayers", {"NUM": [1, [4, "1"]]}, {}, ["B", "A"]),
+        (
+            "looks_goforwardbackwardlayers",
+            {"NUM": [1, [4, "1"]]},
+            {"FORWARD_BACKWARD": ["backward", None]},
+            ["A", "B"],
+        ),
+        (
+            "looks_goforwardbackwardlayers",
+            {"NUM": [1, [4, "9"]]},
+            {"FORWARD_BACKWARD": ["backward", None]},
+            ["A", "B"],
+        ),
         ("looks_gotofrontback", {}, {"FRONT_BACK": ["back", None]}, ["A", "B"]),
         ("looks_gotofrontback", {}, {"FRONT_BACK": ["front", None]}, ["B", "A"]),
     ]
@@ -1027,6 +1039,64 @@ def test_when_stage_clicked_fires_on_a_click_inside_the_stage(tmp_path):
     assert float(engine.project.sprites[0].variables["fired"][1]) == 1
 
 
+DOT_SVG = b'''<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="64" height="64">
+  <rect x="0" y="0" width="8" height="8" fill="#3366cc"/>
+</svg>'''
+
+
+def two_dot_sprites(tmp_path, first, second):
+    """Two 64x64 costumes whose only ink is an 8x8 square in one corner.
+
+    Their bounding boxes overlap across a wide gap while the ink stays far
+    apart, which is the case an axis-aligned box gets wrong.
+    """
+    project = {
+        "targets": [
+            {"isStage": True, "name": "Stage", "variables": {}, "blocks": {},
+             "costumes": [], "currentCostume": 0, "layerOrder": 0},
+            {"isStage": False, "name": "A", "variables": {}, "blocks": {},
+             "costumes": [{"name": "dot", "md5ext": "dot.svg", "rotationCenterX": 32,
+                           "rotationCenterY": 32}], "currentCostume": 0, "layerOrder": 1,
+             "x": first, "y": 0, "visible": True, "size": 100, "direction": 90},
+            {"isStage": False, "name": "B", "variables": {}, "blocks": {},
+             "costumes": [{"name": "dot", "md5ext": "dot.svg", "rotationCenterX": 32,
+                           "rotationCenterY": 32}], "currentCostume": 0, "layerOrder": 2,
+             "x": second, "y": 0, "visible": True, "size": 100, "direction": 90},
+        ]
+    }
+    path = tmp_path / "dots.sb3"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.json", json.dumps(project))
+        archive.writestr("dot.svg", DOT_SVG)
+    return Engine(load(path), InputState())
+
+
+def test_touching_follows_the_silhouette_not_the_bounding_box(tmp_path):
+    from pydartsnut_scratch import blocks as impl
+
+    block = {"inputs": {"TOUCHINGOBJECTMENU": [1, [11, "B", None]]}, "fields": {}}
+    # Boxes overlap by 32 units across a 16-unit gap between the dots: an
+    # axis-aligned test reports a hit here, and a silhouette does not.
+    engine = two_dot_sprites(tmp_path, -20, 20)
+    first, second = engine.project.sprites
+    assert engine.renderer.masks_overlap(first, second) is False
+    assert impl.touching(engine, first, block) is False
+
+    # Same block, four units apart: the ink overlaps, so the same path fires.
+    engine = two_dot_sprites(tmp_path, 0, -4)
+    first, second = engine.project.sprites
+    assert impl.touching(engine, first, block) is True
+
+
+def test_the_same_silhouette_rule_answers_at_480x360(tmp_path):
+    engine = two_dot_sprites(tmp_path, -20, 20)
+    first, second = engine.project.sprites
+    high = engine.renderer.ink_mask(first, unit=1.0)
+    assert high.shape == (360, 480), "the reference lattice is the 480x360 stage"
+    assert high.any()
+    assert engine.renderer.masks_overlap(first, second, unit=1.0) is False
+
+
 def test_when_touching_object_hat_needs_a_rising_edge(tmp_path):
     blocks = {"hat": HAT | {"next": None}, "when": hat("event_whentouchingobject", "fired",
                                                        inputs={"TOUCHINGOBJECTMENU": [1, [11, "ghost"]]}),
@@ -1077,14 +1147,13 @@ def test_custom_blocks_receive_arguments_and_can_recurse(tmp_path):
         "arg_b": {"opcode": "argument_reporter_string_number", "next": None, "parent": "sum",
                   "inputs": {}, "fields": {"VALUE": ["b", None]}, "shadow": False,
                   "topLevel": False},
+        # Scratch puts the mutation on the call itself; there is no prototype
+        # shadow block hanging off a call, and a test that invents one tests
+        # the engine's assumption instead of the file format.
         "call": {
             "opcode": "procedures_call", "next": None, "parent": "hat",
-            "inputs": {"custom_block": [1, "call_proto"], "a": [1, [4, "2"]], "b": [1, [4, "3"]]},
+            "inputs": {"a": [1, [4, "2"]], "b": [1, [4, "3"]]},
             "fields": {}, "shadow": False, "topLevel": False,
-        },
-        "call_proto": {
-            "opcode": "procedures_prototype", "next": None, "parent": "call",
-            "inputs": {}, "fields": {}, "shadow": True, "topLevel": False,
             "mutation": call_mutation,
         },
     }
