@@ -58,7 +58,9 @@ class HardwareInputs(InputState):
 
 def key_pressed(buttons: dict[str, bool], key: str) -> bool:
     if key.strip().lower() == "any":
-        return any(buttons.values())
+        # The six panel buttons; the device also reports home/reserved, which
+        # no Scratch key stands for.
+        return any(buttons.get(button) for button in BUTTON_KEYS)
     key = resolve_key(key)
     button = _KEY_BUTTONS.get(key)
     return bool(buttons.get(button)) if button else False

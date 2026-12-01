@@ -58,9 +58,10 @@ def test_an_unsupported_extension_is_reported_as_unsupported():
     assert findings["unimplemented"] == []
 
 
-def test_the_vocabulary_is_fully_implemented():
-    """Feature completeness: every opcode the engine claims runs."""
-    assert opcodes.known_gaps() == ()
+def test_the_only_claimed_opcode_that_does_not_run_is_drag_mode():
+    """ADR-0007: a dart hit is the pointer, so `set drag mode` is the one mouse noop,
+    and it is reported unimplemented so the editor can mark it rather than hide it."""
+    assert opcodes.known_gaps() == ("sensing_setdragmode",)
 
 
 def test_hats_are_dispatched_by_the_runtime_it_declares():

@@ -7,6 +7,9 @@ import logging
 import zipfile
 from pathlib import Path
 
+import pytest
+
+from pydartsnut_scratch import blocks
 from pydartsnut_scratch.inputs import InputState
 from pydartsnut_scratch.project import load
 from pydartsnut_scratch.renderer import PANEL_BYTES
@@ -1237,6 +1240,81 @@ def test_space_is_the_a_button_both_as_hat_and_reporter(tmp_path):
     assert read is True
     read = pressed(engine, sprite, {"inputs": {"KEY_OPTION": [1, [10, "b"]]}, "fields": {}})
     assert read is False
+
+
+SCRATCH_KEYS = [
+    ("btn_up", "up arrow"), ("btn_down", "down arrow"), ("btn_left", "left arrow"),
+    ("btn_right", "right arrow"), ("btn_a", "a"), ("btn_b", "b"),
+]  # fmt: skip
+
+
+def _key_menu_project(tmp_path, key: str):
+    """A sprite whose `key pressed?` slot holds a real `sensing_keyoptions` menu block."""
+    menu = block("sensing_keyoptions", parent="ask", fields={"KEY_OPTION": [key, None]})
+    menu["shadow"] = True
+    ask = block("sensing_keypressed", inputs={"KEY_OPTION": [1, "menu"]})
+    engine = project_from_blocks(tmp_path, {"ask": ask, "menu": menu})
+    return engine, engine.project.sprites[0], ask
+
+
+@pytest.mark.parametrize(("button", "key"), SCRATCH_KEYS)
+def test_each_button_is_read_by_the_key_name_scratch_uses(tmp_path, button, key):
+    engine, sprite, ask = _key_menu_project(tmp_path, key)
+    pressed = blocks.REPORTERS["sensing_keypressed"]
+    assert pressed(engine, sprite, ask) is False, "an unpressed button is not pressed"
+    engine.inputs.buttons = {button: True}
+    assert pressed(engine, sprite, ask) is True
+    others = {b: True for b, _ in SCRATCH_KEYS if b != button}
+    engine.inputs.buttons = {**others, button: False}
+    assert pressed(engine, sprite, ask) is False, "only its own button answers to the name"
+
+
+@pytest.mark.parametrize(("button", "key"), SCRATCH_KEYS)
+def test_each_button_fires_the_when_key_pressed_hat_for_its_name(tmp_path, button, key):
+    hat = {
+        "opcode": "event_whenkeypressed", "next": "fired", "parent": None,
+        "inputs": {}, "fields": {"KEY_OPTION": [key, None]},
+        "shadow": False, "topLevel": True, "x": 0, "y": 0,
+    }
+    engine = project_from_blocks(tmp_path, {"hat": hat, **MARK_ALIVE}, variables={"fired": ["fired", 0]})
+    engine.green_flag()
+    engine.tick()
+    for other, _ in SCRATCH_KEYS:
+        if other != button:
+            engine.inputs.buttons = {other: True}
+            engine.tick()
+    fired = lambda: float(engine.project.sprites[0].variables["fired"][1])  # noqa: E731
+    assert fired() == 0, "another button is not this key"
+    engine.inputs.buttons = {button: True}
+    engine.tick()
+    engine.tick()
+    assert fired() == 1, f"{button} fires the hat for {key!r}"
+
+
+def test_the_any_key_hat_fires_on_any_button(tmp_path):
+    hat = {
+        "opcode": "event_whenkeypressed", "next": "fired", "parent": None,
+        "inputs": {}, "fields": {"KEY_OPTION": ["any", None]},
+        "shadow": False, "topLevel": True, "x": 0, "y": 0,
+    }
+    engine = project_from_blocks(tmp_path, {"hat": hat, **MARK_ALIVE}, variables={"fired": ["fired", 0]})
+    engine.green_flag()
+    engine.tick()
+    engine.inputs.buttons = {"btn_left": True}
+    engine.tick()
+    engine.tick()
+    assert float(engine.project.sprites[0].variables["fired"][1]) == 1
+
+
+def test_any_key_is_any_of_the_six_buttons_and_nothing_else(tmp_path):
+    engine, sprite, ask = _key_menu_project(tmp_path, "any")
+    pressed = blocks.REPORTERS["sensing_keypressed"]
+    assert pressed(engine, sprite, ask) is False
+    for button, _ in SCRATCH_KEYS:
+        engine.inputs.buttons = {button: True}
+        assert pressed(engine, sprite, ask) is True, button
+    engine.inputs.buttons = {"btn_home": True, "btn_reserved": True}
+    assert pressed(engine, sprite, ask) is False, "home is not a Scratch key"
 
 
 def test_firing_a_running_hat_restarts_it_instead_of_stacking_a_copy(tmp_path):

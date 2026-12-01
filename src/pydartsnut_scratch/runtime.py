@@ -178,8 +178,6 @@ class Engine:
         self.timer_origin = 0.0
         self.answer = ""
         self.question = ""
-        # Drag mode is stored for completeness; the panel has no drag gesture.
-        self.drag_mode = "normal"
         # Scratch's pen keeps one colour for the whole project, in HSV-ish terms.
         self.pen_hue = 66.66
         self.pen_saturation = 100.0
@@ -355,7 +353,7 @@ class Engine:
                 continue
             self._start_hats(
                 "event_whenkeypressed",
-                lambda block, key=key: resolve_key(_field(block, "KEY_OPTION")) == key,
+                lambda block, key=key: resolve_key(_field(block, "KEY_OPTION")) in (key, "any"),
             )
         self._last_buttons = dict(buttons)
 

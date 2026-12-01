@@ -1145,11 +1145,6 @@ def changepenshadeby(engine, thread, block_id, block) -> bool:
     return False
 
 
-def setdragmode(engine, thread, block_id, block) -> bool:
-    engine.drag_mode = _choice(engine, thread, block, "DRAG_MODE", "normal")
-    return False
-
-
 # --- custom blocks -----------------------------------------------------------
 
 
@@ -1325,7 +1320,6 @@ BLOCKS = {
         setattr(engine, "timer_origin", engine.time) or False
     ),
     "sensing_askandwait": askandwait,
-    "sensing_setdragmode": setdragmode,
     "sound_play": play,
     "sound_playuntildone": playuntildone,
     "sound_stopallsounds": stopallsounds,
