@@ -164,6 +164,8 @@ class Engine:
         self.renderer = Renderer(project)
         self.time = 0.0
         self.stopped = False
+        # Inputs are inert until the first green flag: nothing has been run yet.
+        self._started = False
         self.threads: list[Thread] = []
         self._warned: set[str] = set()
         self._last_buttons: dict[str, bool] = {}
@@ -193,6 +195,12 @@ class Engine:
 
     def green_flag(self) -> None:
         self.stopped = False
+        self._started = True
+        # A dart or press that landed while nothing ran is gone, not queued: the
+        # run must not see a click the user made at a dead panel. (Edge state was
+        # kept current while idle, so a button still held is not a fresh press.)
+        self.inputs.mouse_down = False
+        self._mouse_down = False
         for target in self.project.targets():
             target.restore()
         self.project.clear_clones()
@@ -215,6 +223,7 @@ class Engine:
     def step(self, dt: float = TICK) -> None:
         self.time += dt
         if self.stopped:
+            self._poll_inputs(fire=False)
             return
         self._poll_hats()
         for thread in list(self.threads):
@@ -344,9 +353,20 @@ class Engine:
         return self._start_hats("event_whenbackdropswitchesto", match)
 
     def _poll_hats(self) -> None:
+        # Before the first flag nothing runs, so an input starts nothing either.
+        self._poll_inputs(fire=self._started)
+        self._poll_condition_hats()
+
+    def _poll_inputs(self, fire: bool) -> None:
+        """Track button and dart edges; start their hats only when `fire`.
+
+        An idle engine (stopped, or not yet flagged) still reads the edges, so
+        what was pressed then is already "down" when the run begins and is not
+        mistaken for a new press. Nothing is queued.
+        """
         buttons = self.inputs.buttons
         for button, pressed in buttons.items():
-            if not pressed or self._last_buttons.get(button):
+            if not fire or not pressed or self._last_buttons.get(button):
                 continue
             key = BUTTON_KEYS.get(button)
             if key is None:
@@ -358,14 +378,13 @@ class Engine:
         self._last_buttons = dict(buttons)
 
         down = bool(self.inputs.mouse_down)
-        if down and not self._mouse_down and self.inputs.pointer:
+        if fire and down and not self._mouse_down and self.inputs.pointer:
             x, y = self.inputs.pointer
             for sprite in self.project.sprites:
                 if point_in_sprite(sprite, x, y):
                     self._start_hats("event_whenthisspriteclicked", targets=[sprite])
             self._start_hats("event_whenstageclicked")
         self._mouse_down = down
-        self._poll_condition_hats()
 
     def _poll_condition_hats(self) -> None:
         """Hats that fire when their own condition goes from false to true."""

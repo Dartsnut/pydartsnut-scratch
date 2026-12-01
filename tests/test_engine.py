@@ -242,6 +242,7 @@ def test_a_landed_dart_clicks_the_sprite_and_broadcasts(tmp_path):
 
     sprite = engine.project.sprites[0]
 
+    engine.green_flag()  # inputs are inert until a run begins
     engine.inputs.pointer = (sprite.x, sprite.y)
     engine.inputs.mouse_down = True
     engine.tick()  # the click hat broadcasts; receivers start on the next tick
@@ -1414,6 +1415,7 @@ def test_a_dart_on_a_sprite_is_a_click(tmp_path):
     }
     engine = project_from_blocks(tmp_path, blocks, costume=True, variables={"hits": ["hits", 0]})
     # The sprite is 20x20 at the origin: panel (64, 48) is on it, (44, 73) is not.
+    engine.green_flag()  # inputs are inert until a run begins
     engine.inputs = HardwareInputs(Device([(0, 44, 73)]))
     engine.inputs.poll()
     engine.tick()
@@ -1455,3 +1457,77 @@ def test_a_dart_lands_where_the_pixel_it_hit_is_drawn(tmp_path):
         inputs = HardwareInputs(device)
         inputs.poll()
         assert inputs.pointer == panel_to_stage(px, py), f"dart at {(px, py)}"
+
+
+def _input_hats_engine(tmp_path):
+    """Every input hat bumps `fired`: a key, a click on the sprite, a click on the stage."""
+    blocks = {
+        "key": hat("event_whenkeypressed", "fired", fields={"KEY_OPTION": ["a", None]}),
+        "click": hat("event_whenthisspriteclicked", "fired"),
+        "stage": hat("event_whenstageclicked", "fired"),
+        **MARK_ALIVE,
+    }
+    # The sprite is 20x20 at the origin, so a pointer at (0, 0) is on it.
+    return project_from_blocks(tmp_path, blocks, costume=True, variables={"fired": ["fired", 0]})
+
+
+def _press_dart_and_button(engine) -> None:
+    engine.inputs.buttons = {"btn_a": True}
+    engine.inputs.pointer = (0.0, 0.0)
+    engine.inputs.mouse_down = True
+
+
+def _release(engine) -> None:
+    engine.inputs.buttons = {"btn_a": False}
+    engine.inputs.mouse_down = False
+
+
+def test_inputs_before_the_first_flag_are_not_replayed_when_the_run_begins(tmp_path):
+    engine = _input_hats_engine(tmp_path)
+    fired = lambda: float(engine.project.sprites[0].variables["fired"][1])  # noqa: E731
+
+    _press_dart_and_button(engine)
+    for _ in range(3):
+        engine.tick()
+    assert fired() == 0, "no run yet: an input starts no hat"
+    assert not engine.threads
+
+    engine.green_flag()
+    for _ in range(3):
+        engine.tick()
+    assert fired() == 0, "a press made at a dead panel is not one the run sees"
+    assert engine.inputs.mouse_down is False, "a stale dart is dropped, so `mouse down?` is not true"
+
+    # Dropped, not disabled: the next real press still starts its hats.
+    _release(engine)
+    engine.tick()
+    _press_dart_and_button(engine)
+    engine.tick()
+    engine.tick()
+    assert fired() == 3, "key, sprite click and stage click, once each"
+
+
+def test_inputs_while_stopped_are_not_replayed_on_the_next_flag(tmp_path):
+    engine = _input_hats_engine(tmp_path)
+    fired = lambda: float(engine.project.sprites[0].variables["fired"][1])  # noqa: E731
+    engine.green_flag()
+    engine.tick()
+    engine.stop()
+
+    _press_dart_and_button(engine)
+    for _ in range(3):
+        engine.tick()
+    assert fired() == 0 and not engine.threads, "stopped: an input starts no hat"
+
+    engine.green_flag()
+    for _ in range(3):
+        engine.tick()
+    assert fired() == 0, "a press made while stopped is not replayed into the new run"
+    assert engine.inputs.mouse_down is False
+
+    _release(engine)
+    engine.tick()
+    _press_dart_and_button(engine)
+    engine.tick()
+    engine.tick()
+    assert fired() == 3
