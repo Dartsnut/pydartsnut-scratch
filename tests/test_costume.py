@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import zipfile
@@ -33,15 +34,101 @@ def test_svg_renders_at_its_natural_size():
     assert tuple(pixel[:3]) == (0x33, 0x66, 0xCC)
 
 
-def test_svg_text_is_logged_but_still_drawn(caplog):
+def test_svg_text_is_drawn(caplog):
     caplog.set_level(logging.WARNING)
     costume = load_costume({"name": "label", "md5ext": "b.svg"}, {"b.svg": TEXT_SVG})
-    assert [record.getMessage() for record in caplog.records] == [
-        "costume label uses <text>; SVGDOM will not rasterise it"
-    ]
-    assert costume.image.width() == 40, "the rectangle must still be painted"
-    assert tuple(costume.image.toarray()[1, 1][:3]) == (0x33, 0x66, 0xCC)
+    assert not caplog.records, "a Sans costume is not an approximation"
+    pixels = costume.image.toarray()
+    assert (costume.image.width(), costume.image.height()) == (40, 24)
+    assert tuple(pixels[1, 1][:3]) == (0x33, 0x66, 0xCC), "the rectangle must still be painted"
+    assert (pixels[..., :3] != (0x33, 0x66, 0xCC)).any(), "the glyphs must be ink on top of it"
     assert tuple(costume.center) == (20.0, 12.0), "centre defaults to the middle"
+
+
+def test_text_alone_reaches_ink():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"><text x="2" y="22" font-size="20" fill="#ff0000">Hi</text></svg>'
+    costume = load_costume({"name": "t", "md5ext": "t.svg"}, {"t.svg": svg})
+    assert costume.image.toarray()[..., 3].max() == 255 and not costume.empty
+
+
+def test_text_without_a_usable_face_is_named_not_blank(monkeypatch, caplog):
+    from pydartsnut_scratch import costume_svg
+
+    monkeypatch.setattr(costume_svg, "_CANDIDATES", {k: () for k in costume_svg._CANDIDATES})
+    costume_svg._resolve.cache_clear()
+    try:
+        caplog.set_level(logging.WARNING)
+        load_costume({"name": "label", "md5ext": "b.svg"}, {"b.svg": TEXT_SVG})
+    finally:
+        costume_svg._resolve.cache_clear()
+    assert any("label" in r.getMessage() and "sans-serif" in r.getMessage() for r in caplog.records)
+
+
+def _png_data_uri(rgb: int, size: int = 10) -> str:
+    surface = skia.Surface(size, size)
+    surface.getCanvas().clear(skia.ColorSetRGB(rgb >> 16, rgb >> 8 & 255, rgb & 255))
+    return "data:image/png;base64," + base64.b64encode(bytes(surface.makeImageSnapshot().encodeToData())).decode()
+
+
+def test_data_uri_image_reaches_ink_through_its_transform():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40">'
+        f'<g transform="translate(10,10)"><image x="0" y="0" width="10" height="10" xlink:href="{_png_data_uri(0xFF0000)}"/></g></svg>'
+    )
+    costume = load_costume({"name": "pic", "md5ext": "i.svg"}, {"i.svg": svg.encode()})
+    alpha = costume.image.toarray()[..., 3]
+    assert alpha[15, 15] == 255 and alpha[5, 5] == 0 and alpha[25, 25] == 0
+
+
+def test_image_and_shapes_keep_document_order():
+    uri = _png_data_uri(0xFF0000, 20)
+    over = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
+        f'<image width="20" height="20" href="{uri}"/><rect width="20" height="20" fill="#0000ff"/></svg>'
+    )
+    under = over.replace("<image", "<rect width='20' height='20' fill='#0000ff'/><image", 1).replace(
+        '<rect width="20" height="20" fill="#0000ff"/></svg>', "</svg>"
+    )
+    top = load_costume({"name": "a", "md5ext": "a.svg"}, {"a.svg": over.encode()})
+    bottom = load_costume({"name": "b", "md5ext": "b.svg"}, {"b.svg": under.encode()})
+    assert tuple(top.image.toarray()[10, 10][:3]) == (0, 0, 255), "a rect after the image covers it"
+    assert tuple(bottom.image.toarray()[10, 10][:3]) == (255, 0, 0), "an image after the rect covers it"
+
+
+def test_asset_href_image_is_resolved_from_the_archive():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="x.png"/></svg>'
+    surface = skia.Surface(4, 4)
+    surface.getCanvas().clear(skia.ColorGREEN)
+    png = bytes(surface.makeImageSnapshot().encodeToData())
+    costume = load_costume({"name": "a", "md5ext": "a.svg"}, {"a.svg": svg, "x.png": png})
+    assert costume.image.toarray()[4, 4][3] == 255
+
+
+@pytest.mark.parametrize("href", ["{path}", "file://{path}", "{dir}/x.png", "../x.png"])
+def test_image_href_outside_the_archive_is_refused_not_read(tmp_path: Path, caplog, href: str):
+    """A shared project must not paint a file off the viewer's disk onto the panel."""
+    surface = skia.Surface(4, 4)
+    surface.getCanvas().clear(skia.ColorGREEN)
+    on_disk = tmp_path / "secret.png"
+    on_disk.write_bytes(bytes(surface.makeImageSnapshot().encodeToData()))
+    href = href.format(path=on_disk, dir=tmp_path)
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="{href}"/></svg>'
+    caplog.set_level(logging.WARNING)
+    costume = load_costume({"name": "evil", "md5ext": "a.svg"}, {"a.svg": svg.encode(), "x.png": on_disk.read_bytes()})
+    assert costume.image.toarray()[..., 3].max() == 0, "nothing outside the archive may be drawn"
+    assert any("evil" in r.getMessage() and href[:40] in r.getMessage() for r in caplog.records)
+
+
+def test_zero_width_stroke_draws_no_outline():
+    def ring(width: str) -> int:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><g transform="scale(1,1)" '
+            f'stroke-width="{width}"><rect x="5" y="5" width="10" height="10" fill="#00ff00" stroke="#ff0000"/></g></svg>'
+        )
+        return int(load_costume({"name": "s", "md5ext": "s.svg"}, {"s.svg": svg.encode()}).image.toarray()[10, 4][3])
+
+    assert ring("2") > 0, "a real stroke does reach outside the fill"
+    assert ring("0") == 0, "stroke-width 0 is no stroke, not a hairline"
 
 
 def test_png_costume_keeps_its_bitmap_resolution(tmp_path: Path):
