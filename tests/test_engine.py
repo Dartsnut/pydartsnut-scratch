@@ -1268,7 +1268,7 @@ def test_a_dart_lands_as_the_pointer(tmp_path):
     from pydartsnut_scratch.inputs import HardwareInputs
 
     class Device:
-        hits = [(0, 64, 38)]
+        hits = [(0, 64, 48)]
 
         def get_buttons(self):
             return {}
@@ -1281,7 +1281,7 @@ def test_a_dart_lands_as_the_pointer(tmp_path):
     inputs.poll()
     x, y = inputs.pointer
     assert inputs.mouse_down is True
-    assert abs(x) < 1 and abs(y) < 3, "the middle of the panel is the middle of the stage"
+    assert (x, y) == (0.0, 0.0), "the middle of the panel is the middle of the stage"
     inputs.poll()
     assert inputs.mouse_down is False, "an impact is one tick, not a held button"
     assert inputs.pointer == (x, y), "the pointer stays where the dart landed"
@@ -1300,3 +1300,80 @@ def test_touching_the_mouse_pointer_uses_where_the_dart_landed(tmp_path):
     assert read() is True
     engine.inputs.pointer = (200.0, 150.0)
     assert read() is False, "a pointer far away touches nothing"
+
+
+def test_a_dart_on_a_sprite_is_a_click(tmp_path):
+    from pydartsnut_scratch.inputs import HardwareInputs
+
+    class Device:
+        def __init__(self, hits):
+            self.hits = hits
+
+        def get_buttons(self):
+            return {}
+
+        def get_dart_hits(self):
+            hits, self.hits = self.hits, []
+            return hits
+
+    blocks = {
+        "click": {
+            "opcode": "event_whenthisspriteclicked",
+            "next": "bump",
+            "parent": None,
+            "inputs": {},
+            "fields": {},
+            "topLevel": True,
+        },
+        "bump": {
+            "opcode": "data_changevariableby",
+            "next": None,
+            "parent": "click",
+            "inputs": {"VALUE": [1, [4, "1"]]},
+            "fields": {"VARIABLE": ["hits", "hits"]},
+            "topLevel": False,
+        },
+    }
+    engine = project_from_blocks(tmp_path, blocks, costume=True, variables={"hits": ["hits", 0]})
+    # The sprite is 20x20 at the origin: panel (64, 48) is on it, (44, 73) is not.
+    engine.inputs = HardwareInputs(Device([(0, 44, 73)]))
+    engine.inputs.poll()
+    engine.tick()
+    hits = lambda: float(engine.project.sprites[0].variables["hits"][1])
+    assert hits() == 0, "a dart off the sprite"
+
+    # A press is an edge: the board is empty for a tick between two darts.
+    engine.inputs.poll()
+    engine.tick()
+    engine.inputs.device.hits = [(0, 64, 48)]
+    engine.inputs.poll()
+    engine.tick()
+    assert hits() == 1, "a dart on the sprite"
+
+
+def test_a_dart_lands_where_the_pixel_it_hit_is_drawn(tmp_path):
+    """The emulator draws the panel's top 128x128 into the square a dart lands in.
+
+    So a dart at (x, y) is panel pixel (x, y), and the pointer must be the stage
+    point that pixel is painted at — not one scaled into a 160-row panel, which
+    would slide every aim down the screen.
+    """
+    from pydartsnut_scratch.inputs import HardwareInputs
+    from pydartsnut_scratch.renderer import panel_to_stage
+
+    class Device:
+        hits = []
+
+        def get_buttons(self):
+            return {}
+
+        def get_dart_hits(self):
+            hits, self.hits = self.hits, []
+            return hits
+
+    for px, py in ((44, 73), (44, 58), (0, 0), (127, 127)):
+        device = Device()
+        device.hits = [(0, px, py)]
+        inputs = HardwareInputs(device)
+        inputs.poll()
+        assert inputs.pointer == panel_to_stage(px, py), f"dart at {(px, py)}"
