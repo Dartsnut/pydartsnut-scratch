@@ -206,7 +206,7 @@ class Renderer:
         self._mask_sampling = skia.SamplingOptions(
             skia.FilterMode.kLinear, skia.MipmapMode.kLinear
         )
-        self._mask_cache: dict[int, tuple[tuple, np.ndarray]] = {}
+        self._mask_cache: dict[int, tuple[Target, tuple, np.ndarray]] = {}
         # The lattice collision is sampled on. Anything but UNIT is a
         # measurement, not a mode: the harness compares this with 1.0 (the
         # 480x360 stage) to price the divergence in ADR-0004.
@@ -343,9 +343,12 @@ class Renderer:
             sprite.rotation_style, unit,
             tuple(sorted(sprite.effects.items())),
         )
+        # Keyed by id, but a clone can be deleted and another created inside one
+        # tick and land on the same id: the identity check keeps a stale mask
+        # from being handed to a different sprite.
         cached = self._mask_cache.get(id(sprite))
-        if cached is not None and cached[0] == key:
-            return cached[1]
+        if cached is not None and cached[0] is sprite and cached[1] == key:
+            return cached[2]
         surface = skia.Surface(width, height)
         canvas = surface.getCanvas()
         canvas.clear(skia.ColorTRANSPARENT)
@@ -370,7 +373,7 @@ class Renderer:
         canvas.drawImageRect(image, source, rect, self._mask_sampling, self._mask_paint)
         canvas.restore()
         mask = surface.makeImageSnapshot().toarray()[..., 3] > 0
-        self._mask_cache[id(sprite)] = (key, mask)
+        self._mask_cache[id(sprite)] = (sprite, key, mask)
         return mask
 
     def masks_overlap(self, a: Target, b: Target, unit: float | None = None) -> bool:
