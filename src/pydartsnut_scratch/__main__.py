@@ -67,19 +67,38 @@ def _run(project, device, args) -> int:
     from .inputs import HardwareInputs
     from .runtime import TICK, Engine
 
-    engine = Engine(project, HardwareInputs(device))
-    control = ControlFile(os.path.join(args.data_store, "control.json"))
+    inputs = HardwareInputs(device)
+    engine = Engine(project, inputs)
+    control = None
+    route_dart = None
+    stage = None
     frame = bytearray(PANEL_BYTES)  # update_frame_buffer only accepts bytearray or .tobytes()
+    if args.game:
+        from functools import partial
+
+        from .game import STAGE_BYTES, paint_controls, route_dart as game_dart
+
+        route_dart = partial(game_dart, engine)
+        paint_controls(frame)
+        stage = memoryview(frame)[:STAGE_BYTES]
+        engine.green_flag()
+    else:
+        control = ControlFile(os.path.join(args.data_store, "control.json"))
     deadline = time.perf_counter()
     try:
         while device.running:
-            for action in control.poll():
-                if action == "greenflag":
-                    engine.green_flag()
-                else:
-                    engine.stop()
-            engine.inputs.poll()
-            frame[:] = engine.tick()
+            if control is not None:
+                for action in control.poll():
+                    if action == "greenflag":
+                        engine.green_flag()
+                    else:
+                        engine.stop()
+            inputs.poll(route_dart=route_dart)
+            pixels = engine.tick()
+            if stage is None:
+                frame[:] = pixels
+            else:
+                stage[:] = memoryview(pixels)[: len(stage)]
             device.update_frame_buffer(frame)
             deadline += TICK
             delay = deadline - time.perf_counter()
@@ -177,6 +196,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         default=os.environ.get("DARTSNUT_DATA_STORE", "."),
         help="data store directory holding control.json",
     )
+    parser.add_argument("--game", action="store_true", help="start immediately with native game controls")
     parser.add_argument("--seed", type=int, default=None, help="seed for 'pick random'")
     return parser.parse_args(argv)
 
