@@ -21,6 +21,7 @@ def route_dart(engine: Engine, x: int, y: int) -> bool:
             engine.green_flag()
         else:
             engine.stop()
+        engine.inputs._discard_dart_hits = True
     return False
 
 

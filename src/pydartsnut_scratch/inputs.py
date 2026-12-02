@@ -55,11 +55,13 @@ class HardwareInputs(InputState):
             hit = hits[-1] if hits else None
         else:
             hit = None
+            self._discard_dart_hits = False
             # Route every impact, then expose the last stage hit as usual.
             for candidate in hits:
                 if route_dart(candidate[1], candidate[2]):
                     hit = candidate
-        self.mouse_down = hit is not None
+                if getattr(self, "_discard_dart_hits", False):
+                    break
         if hit is not None:
             _, px, py = hit
             # The SDK reports physical pixels in the panel's top 128x128.
