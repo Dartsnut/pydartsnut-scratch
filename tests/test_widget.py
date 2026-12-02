@@ -1,0 +1,208 @@
+"""Exercise the engine CLI with the host's RGB and input shared-memory ABI."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import zipfile
+from contextlib import contextmanager
+from multiprocessing import shared_memory
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+
+WHITE = (255, 255, 255)
+BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+    <rect width="480" height="360" fill="#26384a"/>
+    <rect width="480" height="24" fill="#00ff00"/>
+    <rect y="336" width="480" height="24" fill="#ffff00"/>
+    <rect width="24" height="360" fill="#ff0000"/>
+    <rect x="456" width="24" height="360" fill="#0000ff"/>
+</svg>"""
+SPRITE = """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+    <rect width="64" height="64" fill="white"/>
+</svg>"""
+
+
+@contextmanager
+def segment(size):
+    shm = shared_memory.SharedMemory(create=True, size=size)
+    try:
+        yield shm
+    finally:
+        shm.close()
+        shm.unlink()
+
+
+@pytest.fixture
+def launch(tmp_path):
+    def block(opcode, **fields):
+        return {"opcode": opcode, **fields}
+
+    project = tmp_path / "edges.sb3"
+    targets = [
+        {"isStage": True, "name": "Stage", "variables": {"cfg": ["dart_x", -96]},
+         "costumes": [{"name": "edges", "md5ext": "edges.svg"}]},
+        {"name": "Marker", "x": -96, "y": 0,
+         "costumes": [{"name": "marker", "md5ext": "marker.svg",
+                       "rotationCenterX": 32, "rotationCenterY": 32}],
+         "blocks": {
+             "flag": block("event_whenflagclicked", topLevel=True, next="start"),
+             "start": block("motion_setx", next="pause", inputs={"X": [1, [12, "dart_x", "cfg"]]}),
+             "pause": block("control_wait", next="move", inputs={"DURATION": [1, [4, "0.2"]]}),
+             "move": block("motion_setx", inputs={"X": [1, [4, "96"]]}),
+             "key": block("event_whenkeypressed", topLevel=True, next="hide",
+                          fields={"KEY_OPTION": ["space", None]}),
+             "dart": block("event_whenbroadcastreceived", topLevel=True, next="hide",
+                           fields={"BROADCAST_OPTION": ["dart", "dart"]}),
+             "hide": block("looks_hide"),
+         }},
+    ]
+    with zipfile.ZipFile(project, "w") as archive:
+        archive.writestr("project.json", json.dumps({"targets": targets}))
+        archive.writestr("edges.svg", BACKDROP)
+        archive.writestr("marker.svg", SPRITE)
+
+    # The SDK hardcodes pdoshm. Route only that name to a private real segment
+    # so neither a live emulator nor a parallel test can see these events.
+    (tmp_path / "sitecustomize.py").write_text(
+        "import os\n"
+        "from multiprocessing import shared_memory\n"
+        "class SharedMemory(shared_memory.SharedMemory):\n"
+        "    def __init__(self, name=None, *args, **kwargs):\n"
+        "        if name == 'pdoshm':\n"
+        "            name = os.environ['TEST_INPUT_SHM']\n"
+        "        super().__init__(name, *args, **kwargs)\n"
+        "shared_memory.SharedMemory = SharedMemory\n"
+    )
+    src = Path(__file__).resolve().parents[1] / "src"
+
+    def start(display, input_name, *args):
+        display.buf[0] = 1
+        return subprocess.Popen(
+            [sys.executable, "-m", "pydartsnut_scratch", "--sb3", str(project),
+             "--shm", display.name, "--data-store", str(tmp_path), *map(str, args)],
+            env=dict(os.environ, PYTHONPATH=os.pathsep.join((str(tmp_path), str(src))),
+                     TEST_INPUT_SHM=input_name, DARTSNUT_CONTROLLER_MODE="off"),
+            stderr=subprocess.PIPE, text=True,
+        )
+
+    return start
+
+
+def read_frame(process, display, width, height, *, ack=True):
+    deadline = time.monotonic() + 3
+    while display.buf[0] != 0:
+        if process.poll() is not None:
+            pytest.fail(process.communicate()[1])
+        assert time.monotonic() < deadline, "no complete frame published"
+        time.sleep(0.002)
+    pixels = bytes(display.buf[1:1 + width * height * 3])
+    if ack:
+        display.buf[0] = 1
+    return np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 3)
+
+
+def quit_engine(process, sig=signal.SIGTERM):
+    if sig is not None and process.poll() is None:
+        process.send_signal(sig)
+    try:
+        return process.communicate(timeout=3)[1]
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+
+
+@pytest.mark.parametrize("size,bounds,markers", [
+    ((64, 32), (11, 0, 53, 32), (23, 40)),
+    ((128, 128), (0, 16, 128, 112), (38, 89)),
+])
+def test_widget_autostarts_and_fits_the_entire_stage(launch, size, bounds, markers):
+    width, height = size
+    used = width * height * 3 + 1
+    with segment(used) as display:
+        padding = b"\x77" * (display.size - used)
+        display.buf[used:] = padding
+        # No input segment exists for this launch.
+        process = launch(display, display.name + "_input", "--widget-size", *size)
+        try:
+            first = read_frame(process, display, *size, ack=False)
+            display.buf[0] = 2  # The consumer is still reading; don't publish over it.
+            time.sleep(0.075)
+            assert display.buf[0] == 2
+            assert bytes(display.buf[1:used]) == first.tobytes()
+            display.buf[0] = 1
+            left, top, right, bottom = bounds
+            middle_x, middle_y = (left + right) // 2, (top + bottom) // 2
+            assert not any(part.any() for part in (
+                first[:top], first[bottom:], first[:, :left], first[:, right:],
+            ))
+            assert tuple(first[middle_y, left]) == (255, 0, 0)
+            assert tuple(first[middle_y, right - 1]) == (0, 0, 255)
+            assert tuple(first[top, middle_x]) == (0, 255, 0)
+            assert tuple(first[bottom - 1, middle_x]) == (255, 255, 0)
+            assert tuple(first[middle_y, markers[0]]) == WHITE
+            for _ in range(12):
+                last = read_frame(process, display, *size)
+                if tuple(last[middle_y, markers[1]]) == WHITE:
+                    break
+            assert tuple(last[middle_y, markers[1]]) == WHITE
+            assert tuple(last[middle_y, markers[0]]) == (38, 56, 74)
+        finally:
+            stderr = quit_engine(process)
+        assert process.returncode == 0, stderr
+        assert bytes(display.buf[used:]) == padding
+        attached = shared_memory.SharedMemory(name=display.name)
+        attached.close()
+
+
+def test_widget_ignores_hardware_and_host_values(launch):
+    with segment(64 * 32 * 3 + 1) as display, segment(64) as inputs:
+        inputs.buf[1:49] = b"\xff" * 48
+        process = launch(display, inputs.name, "--widget-size", 64, 32,
+                         "--params", '{"dart_x": 0}')
+        try:
+            first = read_frame(process, display, 64, 32, ack=False)
+            assert tuple(first[16, 23]) == WHITE
+            assert tuple(first[16, 32]) == (38, 56, 74)
+            inputs.buf[0] = 1  # Button A
+            inputs.buf[1:5] = (13162).to_bytes(2, "little") + (16152).to_bytes(2, "little")
+            display.buf[0] = 1
+            for _ in range(12):
+                frame = read_frame(process, display, 64, 32)
+                assert WHITE in (tuple(frame[16, 23]), tuple(frame[16, 40]))
+            assert tuple(frame[16, 40]) == WHITE
+        finally:
+            quit_engine(process)
+
+
+def test_widget_rejects_short_segment_without_unlinking_it(launch):
+    with segment(64 * 32 * 3 + 1) as display:
+        process = launch(display, display.name + "_input", "--widget-size", 128, 128)
+        stderr = quit_engine(process, sig=None)
+        assert process.returncode == 2, stderr
+        assert f"{display.size} bytes; widget needs 49153" in stderr
+        attached = shared_memory.SharedMemory(name=display.name)
+        attached.close()
+
+
+def test_default_desktop_frame_retains_full_panel_and_manual_start(launch):
+    with segment(128 * 160 * 3 + 1) as display, segment(64) as inputs:
+        inputs.buf[1:49] = b"\xff" * 48
+        process = launch(display, inputs.name)
+        try:
+            for _ in range(9):
+                frame = read_frame(process, display, 128, 160)
+                assert tuple(frame[48, 38]) == WHITE
+                assert tuple(frame[95, 64]) == (255, 255, 0)
+                assert not frame[96:].any()
+        finally:
+            stderr = quit_engine(process, signal.SIGINT)
+        assert process.returncode == 0, stderr

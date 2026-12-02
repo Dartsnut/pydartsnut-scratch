@@ -33,6 +33,14 @@ def main(argv: list[str] | None = None) -> int:
     if seed is not None:
         random.seed(seed)
 
+    if args.widget_size is not None:
+        from .widget import WidgetError, run
+
+        try:
+            return run(project, args.shm, *args.widget_size)
+        except WidgetError as exc:
+            return _fail(str(exc))
+
     missing = _check_segment(args.shm)
     if missing is not None:
         return _fail(missing)
@@ -159,6 +167,11 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         help="report the project's blocks this engine does not run, then exit",
     )
     parser.add_argument("--shm", default="pdishm", help="PDI shared memory segment created by the app")
+    parser.add_argument(
+        "--widget-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
+        help="run without game input and fit the stage into an RGB widget rectangle",
+    )
+    parser.add_argument("--params", help="host widget parameters (ignored by Scratch)")
     parser.add_argument(
         "--data-store",
         default=os.environ.get("DARTSNUT_DATA_STORE", "."),
