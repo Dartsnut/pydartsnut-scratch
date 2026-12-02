@@ -216,7 +216,8 @@ class Renderer:
             AntiAlias=False, Color=skia.ColorBLACK, Style=skia.Paint.kStroke_Style, StrokeWidth=1.0
         )
 
-    def render(self) -> bytes:
+    def render_stage(self) -> skia.Image:
+        """Paint the stage on the same lattice used for collision sensing."""
         self._mask_cache.clear()
         canvas = self.surface.getCanvas()
         canvas.clear(skia.ColorBLACK)
@@ -228,8 +229,10 @@ class Renderer:
             self._draw_sprite(canvas, sprite)
         for sprite in self.project.sprites:
             self._draw_bubble(canvas, sprite)
-        snapshot = self.surface.makeImageSnapshot()
-        pixels = snapshot.toarray()  # premultiplied, composited over opaque black
+        return self.surface.makeImageSnapshot()
+
+    def render(self) -> bytes:
+        pixels = self.render_stage().toarray()  # premultiplied, composited over opaque black
         self.frame[:STAGE_HEIGHT] = pixels[..., :3]
         self.frame[STAGE_HEIGHT:] = 0
         return self.frame.tobytes()
