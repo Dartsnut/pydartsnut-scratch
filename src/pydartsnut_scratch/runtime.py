@@ -205,6 +205,7 @@ class Engine:
             target.restore()
         self.project.clear_clones()
         self.threads.clear()
+        self._hat_state.clear()
         self.timer_origin = self.time
         self._start_hats("event_whenflagclicked")
 
@@ -355,7 +356,8 @@ class Engine:
     def _poll_hats(self) -> None:
         # Before the first flag nothing runs, so an input starts nothing either.
         self._poll_inputs(fire=self._started)
-        self._poll_condition_hats()
+        if self._started:
+            self._poll_condition_hats()
 
     def _poll_inputs(self, fire: bool) -> None:
         """Track button and dart edges; start their hats only when `fire`.
@@ -378,12 +380,13 @@ class Engine:
         self._last_buttons = dict(buttons)
 
         down = bool(self.inputs.mouse_down)
-        if fire and down and not self._mouse_down and self.inputs.pointer:
+        if fire and self.inputs.dart_landed(self._mouse_down) and self.inputs.pointer is not None:
             x, y = self.inputs.pointer
             for sprite in self.project.sprites:
                 if point_in_sprite(sprite, x, y):
                     self._start_hats("event_whenthisspriteclicked", targets=[sprite])
             self._start_hats("event_whenstageclicked")
+            self.start_broadcast("dart")
         self._mouse_down = down
 
     def _poll_condition_hats(self) -> None:

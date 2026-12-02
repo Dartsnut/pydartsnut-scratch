@@ -1,17 +1,22 @@
 # pydartsnut-scratch
 
-A tracer Scratch 3 interpreter that paints a `.sb3` project onto the Dartsnut
-panel: 128x96 stage at the top, black below, 30 frames per second.
-
-It exists to exercise the panel pipe end to end — project loads, something
-moves, buttons and darts are visible as inputs. It is not a full Scratch VM:
-unsupported opcodes are logged once and skipped rather than executed.
+A Scratch 3 interpreter shared by the Dartsnut desktop app and firmware. It
+runs `.sb3` projects at 30 ticks per second and renders a 128×96 stage at the
+top of the 128×160 panel. Unsupported opcodes are logged once and skipped.
 
 ## Install
 
+Use Python 3.12 or later. From the repository root on macOS or Linux:
+
 ```sh
-/tmp/eng312/bin/python -m uv pip install -e .        # or: uv pip install -e ".[dev]"
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
 ```
+
+On Windows, use `py -3.12 -m venv .venv` and run the Python commands with
+`.venv\Scripts\python.exe`. For desktop development, point
+`DARTSNUT_SCRATCH_ENGINE_DEV` at the absolute path to `.venv` before launching
+the app. The engine uses the `pydartsnut` 1.4.0 shared-memory ABI.
 
 ## Run
 
@@ -38,30 +43,38 @@ tick: 30 frames per second
 
 ## What runs
 
-Hats: `event_whenflagclicked`, `event_whenkeypressed` (up/down/left/right arrow,
-`a`, `b`), `event_whenbroadcastreceived`, `event_whenthisspriteclicked`.
+The engine dispatches blocks for motion, looks, events, control, sensing,
+operators, variables and lists, custom blocks, pen, and sound timing. Use
+`--vocabulary` to print the implemented opcode list or `--census --sb3 project.sb3`
+to see which opcodes a project uses that the engine cannot run.
 
-Blocks: `motion_movesteps`, `motion_gotoxy`, `motion_turnright`,
-`motion_turnleft`, `motion_pointindirection`, `looks_switchcostumeto`,
-`looks_nextcostume`, `looks_say`, `looks_think`, `looks_seteffectto`,
-`event_broadcast`, `control_forever`, `control_repeat`, `control_wait`,
-`control_wait_until`, `control_if`, `control_if_else`, `sensing_keypressed`,
-`sensing_touchingobject`, `data_setvariableto`, `data_changevariableby`,
-`data_showvariable`, and the `operators_*` arithmetic and comparison reporters.
+A dart impact updates the pointer, sets `mouse down?` for one poll, and
+starts the `dart` broadcast and click hats during a run. The pointer keeps
+the most recent landing position. The six panel buttons map to the arrows,
+`a`, and `b`, with Scratch `space` mapped to A.
 
-A newly landed dart becomes the pointer at its stage position for that tick, and
-`mouse down` is true on the landing frame.
+## Limits
 
-## Not in scope
-
-Ghosting (the `GHOST` effect) is ignored, sprite monitors are not drawn, clones
-are not implemented, and sprite/edge touching is tested on axis-aligned boxes at
-stage resolution rather than per pixel.
+- The stage and silhouette collisions use the panel’s 128×96 pixel lattice.
+  Thin artwork and grazing collisions can differ from Scratch's 480×360 stage.
+- Some graphic effects are approximations. SVG text uses installed fonts, and
+  SVG styles and grouped image/text compositing have limited support.
+- Sound blocks track timing and effects. Audible playback requires an audio sink.
+- Stage monitors and `sensing_setdragmode` are unsupported.
 
 ## Develop
 
 ```sh
-/tmp/eng312/bin/python scripts/make_fixture.py    # regenerate tests/fixtures/tracer.sb3
-/tmp/eng312/bin/python -m pytest
-/tmp/eng312/bin/python scripts/probe_e2e.py       # end-to-end shared-memory probe
+.venv/bin/python scripts/make_fixture.py  # regenerate tests/fixtures/tracer.sb3
+.venv/bin/python -m pytest
+.venv/bin/python scripts/probe_e2e.py     # shared-memory probe, with the emulator stopped
+```
+
+The control probe generates a separate project and checks that a flag starts
+animation, stop freezes the frame, and a subsequent flag restarts the project.
+Run it with the emulator stopped:
+
+```sh
+.venv/bin/python scripts/make_flag_test.py /tmp/dartsnut-flag
+.venv/bin/python scripts/probe_controls.py /tmp/dartsnut-flag/flag-stop-test.sb3
 ```

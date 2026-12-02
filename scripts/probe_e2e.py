@@ -4,7 +4,7 @@ Creates a 61441-byte segment (one status byte plus 128x160 RGB888), runs the
 engine in a subprocess against a control file, and fails unless a non-blank
 frame lands in the segment.
 
-    /tmp/eng312/bin/python scripts/probe_e2e.py
+    .venv/bin/python scripts/probe_e2e.py
 """
 
 from __future__ import annotations
@@ -28,13 +28,13 @@ FRAME_BYTES = WIDTH * HEIGHT * 3
 def main() -> int:
     name = f"pdi_probe_{os.getpid()}"
     display = shared_memory.SharedMemory(name=name, create=True, size=FRAME_BYTES + 1)
-    owns_input = False
+    inputs = None
     try:
-        inputs = shared_memory.SharedMemory(name="pdoshm", create=False)
-    except FileNotFoundError:
-        inputs = shared_memory.SharedMemory(name="pdoshm", create=True, size=64)
-        owns_input = True
-    try:
+        try:
+            inputs = shared_memory.SharedMemory(name="pdoshm", create=True, size=64)
+        except FileExistsError:
+            print("probe cannot run while pdoshm exists; stop the emulator first", file=sys.stderr)
+            return 1
         display.buf[0] = 1
         with tempfile.TemporaryDirectory() as store:
             (Path(store) / "control.json").write_text(json.dumps({"seq": 1, "action": "greenflag"}))
@@ -86,8 +86,8 @@ def main() -> int:
     finally:
         display.close()
         display.unlink()
-        inputs.close()
-        if owns_input:
+        if inputs is not None:
+            inputs.close()
             inputs.unlink()
 
 

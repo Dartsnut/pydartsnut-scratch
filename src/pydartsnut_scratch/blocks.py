@@ -802,7 +802,7 @@ _MATH_OPERATIONS = {
 
 
 def mathop(engine, target, block) -> object:
-    operation = values.to_string(engine.input_value(target, block, "OPERATOR", "abs")).lower()
+    operation = _choice(engine, target, block, "OPERATOR", "abs")
     function = _MATH_OPERATIONS.get(operation)
     if function is None:
         return 0
@@ -836,8 +836,7 @@ def _current(menu: str) -> object:
     }.get(menu, 0)
 
 
-def _sensing_target(engine, target, block):
-    wanted = _choice(engine, target, block, "OBJECT", "_stage_")
+def _sensing_target(engine, wanted):
     if wanted in ("_stage_", "stage"):
         return engine.project.stage
     return next(
@@ -846,7 +845,11 @@ def _sensing_target(engine, target, block):
 
 
 def distance_to(engine, target, block) -> float:
-    other = _sensing_target(engine, target, block)
+    wanted = _choice(engine, target, block, "DISTANCETOMENU", "_mouse_")
+    if wanted in ("_mouse_", "mouse-pointer"):
+        x, y = engine.inputs.pointer or (0.0, 0.0)
+        return math.hypot(x - target.x, y - target.y)
+    other = _sensing_target(engine, wanted)
     if other is None:
         return 10000.0
     return math.hypot(other.x - target.x, other.y - target.y)
@@ -854,7 +857,7 @@ def distance_to(engine, target, block) -> float:
 
 def sensing_of(engine, target, block) -> object:
     asked = _choice(engine, target, block, "PROPERTY", "x position")
-    target = _sensing_target(engine, target, block)
+    target = _sensing_target(engine, _choice(engine, target, block, "OBJECT", "_stage_"))
     if target is None:
         return 0
     prop = asked
@@ -1163,15 +1166,15 @@ def _mutation(target, block: dict) -> dict:
     return prototype.get("mutation") or {}
 
 
-def _argument_ids(mutation: dict) -> list[str]:
+def _argument_labels(mutation: dict, field: str) -> list[str]:
     import json
 
-    raw = mutation.get("argumentids") or "[]"
+    raw = mutation.get(field) or []
     try:
-        ids = json.loads(raw) if isinstance(raw, str) else list(raw)
+        entries = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         return []
-    return [str(value) for value in ids]
+    return [str(value) for value in entries] if isinstance(entries, list) else []
 
 
 def _definition_for(target, proccode: str) -> dict | None:
@@ -1196,9 +1199,12 @@ def procedures_call(engine, thread, block_id, block) -> bool:
         engine.warn(f"custom block has no definition: {proccode}")
         return False
     frame = thread.frame(definition.get("next"))
+    prototype = _mutation(target, definition)
+    ids = _argument_labels(prototype, "argumentids") or _argument_labels(mutation, "argumentids")
+    names = _argument_labels(prototype, "argumentnames")
     frame.env = {
-        argument: _value(engine, thread, block, argument, "")
-        for argument in _argument_ids(mutation)
+        (names[index] if index < len(names) else argument_id): _value(engine, thread, block, argument_id, "")
+        for index, argument_id in enumerate(ids)
     }
     thread.frames.append(frame)
     return False

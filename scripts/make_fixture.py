@@ -98,13 +98,7 @@ def build() -> tuple[dict, dict[str, bytes]]:
             inputs={"TOUCHINGOBJECTMENU": [1, [8, "_edge_"]]},
         ),
         "turn": _block("motion_turnright", parent="edge_if", inputs={"DEGREES": _number(180)}),
-        # A dart landing on the sprite clicks it, which broadcasts ``dart``.
-        "click": _block("event_whenthisspriteclicked", next="dart", top=True, x=48, y=220),
-        "dart": _block(
-            "event_broadcast",
-            parent="click",
-            inputs={"BROADCAST_INPUT": [1, [11, "dart", "bmsg"]]},
-        ),
+        # The engine broadcasts ``dart`` for each dart landing.
         "receive": _block(
             "event_whenbroadcastreceived",
             next="score_up",

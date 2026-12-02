@@ -265,6 +265,9 @@ class Renderer:
         destination = skia.Rect.MakeXYWH(
             (STAGE_WIDTH - width) / 2, (STAGE_HEIGHT - height) / 2, width, height
         )
+        effects = self.project.stage.effects
+        self._paint.setAlphaf((100.0 - effects.get("ghost", 0.0)) / 100.0)
+        self._paint.setColorFilter(_colour_filter(effects))
         canvas.drawImageRect(
             image,
             skia.Rect.MakeWH(image.width(), image.height()),

@@ -47,13 +47,13 @@ def main(argv: list[str]) -> int:
     project = Path(argv[1])
     name = f"pdi_probe_{os.getpid()}"
     display = shared_memory.SharedMemory(name=name, create=True, size=FRAME_BYTES + 1)
-    owns_input = False
+    inputs = None
     try:
-        inputs = shared_memory.SharedMemory(name="pdoshm", create=False)
-    except FileNotFoundError:
-        inputs = shared_memory.SharedMemory(name="pdoshm", create=True, size=64)
-        owns_input = True
-    try:
+        try:
+            inputs = shared_memory.SharedMemory(name="pdoshm", create=True, size=64)
+        except FileExistsError:
+            print("probe cannot run while pdoshm exists; stop the emulator first", file=sys.stderr)
+            return 1
         display.buf[0] = 1
         store = tempfile.mkdtemp()
         control = Path(store) / "control.json"
@@ -109,8 +109,8 @@ def main(argv: list[str]) -> int:
     finally:
         display.close()
         display.unlink()
-        inputs.close()
-        if owns_input:
+        if inputs is not None:
+            inputs.close()
             inputs.unlink()
 
 

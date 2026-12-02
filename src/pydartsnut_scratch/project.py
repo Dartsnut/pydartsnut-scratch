@@ -173,6 +173,28 @@ def from_json(data: dict, assets: dict[str, bytes]) -> Project:
     return Project(stage, sprites)
 
 
+def _blocks(entries: dict) -> dict[str, dict]:
+    if not isinstance(entries, dict):
+        raise ValueError("blocks must be an object")
+    # Scratch stores standalone variable/list reporters as [type, name, id, x, y].
+    blocks = {}
+    for block_id, entry in entries.items():
+        if isinstance(entry, dict):
+            blocks[block_id] = entry
+        elif isinstance(entry, list) and len(entry) >= 3 and entry[0] in (12, 13):
+            opcode, field = ("data_variable", "VARIABLE") if entry[0] == 12 else ("data_listcontents", "LIST")
+            blocks[block_id] = {
+                "opcode": opcode,
+                "next": None,
+                "parent": None,
+                "fields": {field: entry[1:3]},
+                "topLevel": True,
+            }
+        else:
+            raise ValueError(f"invalid block entry {block_id!r}")
+    return blocks
+
+
 def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     # Each costume is rasterised exactly once, at load; the centre is per entry,
     # so entries sharing an md5 are deliberately not shared.
@@ -205,7 +227,7 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
         layer_order=int(entry.get("layerOrder") or 0),
         costumes=costumes,
         sounds=sounds,
-        blocks=dict(entry.get("blocks") or {}),
+        blocks=_blocks(entry.get("blocks") or {}),
         variables={
             str(key): [str(value[0]), value[1]]
             for key, value in (entry.get("variables") or {}).items()

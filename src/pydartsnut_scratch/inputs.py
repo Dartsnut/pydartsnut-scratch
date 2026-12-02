@@ -38,6 +38,9 @@ class InputState:
     def poll(self) -> None:
         """Refresh from hardware; tests drive the fields directly."""
 
+    def dart_landed(self, was_down: bool) -> bool:
+        return self.mouse_down and not was_down
+
 
 class HardwareInputs(InputState):
     def __init__(self, device) -> None:
@@ -54,6 +57,10 @@ class HardwareInputs(InputState):
             # over is the panel's top 128x128, which is what the emulator draws
             # into it. So it maps one to one, no rescaling into 160 rows.
             self.pointer = panel_to_stage(px, py)
+
+    def dart_landed(self, was_down: bool) -> bool:
+        # The SDK consumes new impacts on every poll, even on adjacent ticks.
+        return self.mouse_down
 
 
 def key_pressed(buttons: dict[str, bool], key: str) -> bool:

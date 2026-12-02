@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from pydartsnut_scratch import blocks
+from pydartsnut_scratch import blocks, opcodes
 from pydartsnut_scratch.inputs import InputState
-from pydartsnut_scratch.project import load
+from pydartsnut_scratch.project import Target, load
 from pydartsnut_scratch.renderer import PANEL_BYTES
 from pydartsnut_scratch.runtime import Engine
 
@@ -58,6 +58,7 @@ def project_from_blocks(
     name: str = "Tester",
     costume: bool = False,
     variables: dict | None = None,
+    stage_lists: dict | None = None,
 ) -> Engine:
     costumes = (
         [{"name": "ball", "md5ext": "ball.svg", "rotationCenterX": 10, "rotationCenterY": 10}]
@@ -70,6 +71,7 @@ def project_from_blocks(
                 "isStage": True,
                 "name": "Stage",
                 "variables": {"score": ["score", 0]},
+                "lists": stage_lists or {},
                 "blocks": {},
                 "costumes": [],
                 "currentCostume": 0,
@@ -103,6 +105,32 @@ def test_frames_are_panel_sized_and_animate():
     assert all(len(frame) == PANEL_BYTES for frame in frames)
     assert frames[0] != bytes(PANEL_BYTES), "the backdrop should paint something"
     assert len({frames[0], frames[30], frames[-1]}) > 1, "nothing moved"
+
+
+def test_backdrop_paint_does_not_inherit_the_last_sprites_effects():
+    engine = make_engine()
+    sprite = engine.project.sprites[-1]
+    sprite.effects.update(ghost=50, brightness=75)
+    pixel = engine.tick()[:3]  # Outside the sprite at the top-left of the stage.
+    assert any(pixel)
+    assert engine.tick()[:3] == pixel
+    engine.project.stage.effects["ghost"] = 100
+    assert engine.tick()[:3] == bytes(3)
+
+
+def test_loose_variable_and_list_reporters_load_and_run(tmp_path):
+    engine = project_from_blocks(
+        tmp_path,
+        {"loose-variable": [12, "score", "score", 80, 40],
+         "loose-list": [13, "items", "items", 80, 80]},
+        stage_lists={"items": ["items", ["red", "blue"]]},
+    )
+    sprite = engine.project.sprites[0]
+    assert opcodes.census(engine.project.targets()) == {"unsupported": [], "unimplemented": []}
+    engine.green_flag()
+    assert len(engine.tick()) == PANEL_BYTES
+    assert engine.evaluate(sprite, "loose-variable") == 0
+    assert engine.evaluate(sprite, "loose-list") == "red blue"
 
 
 def test_fixture_only_uses_implemented_blocks(caplog):
@@ -218,11 +246,10 @@ def test_if_else_takes_the_branch_its_condition_picks(tmp_path):
 
 def test_a_landed_dart_clicks_the_sprite_and_broadcasts(tmp_path):
     blocks = {
-        "click": block("event_whenthisspriteclicked", next="dart", top=True),
-        "dart": block(
-            "event_broadcast",
-            parent="click",
-            inputs={"BROADCAST_INPUT": [1, [11, "dart", "bmsg"]]},
+        "click": block("event_whenthisspriteclicked", next="clicked", top=True),
+        "clicked": block(
+            "data_changevariableby", parent="click",
+            fields={"VARIABLE": ["clicks", "clicks"]}, inputs={"VALUE": [1, [4, "1"]]},
         ),
         "receive": block(
             "event_whenbroadcastreceived",
@@ -237,21 +264,49 @@ def test_a_landed_dart_clicks_the_sprite_and_broadcasts(tmp_path):
             inputs={"VALUE": [1, [4, "1"]]},
         ),
     }
-    engine = project_from_blocks(tmp_path, blocks, name="Tester")
-    engine.project.sprites[0].costumes = load(FIXTURE).sprites[0].costumes
+    engine = project_from_blocks(tmp_path, blocks, costume=True, variables={"clicks": ["clicks", 0]})
 
     sprite = engine.project.sprites[0]
 
     engine.green_flag()  # inputs are inert until a run begins
     engine.inputs.pointer = (sprite.x, sprite.y)
     engine.inputs.mouse_down = True
-    engine.tick()  # the click hat broadcasts; receivers start on the next tick
+    engine.tick()
     engine.inputs.mouse_down = False
     engine.tick()
     assert engine.project.stage.variables["score"][1] == 1
 
     engine.tick()
     assert engine.project.stage.variables["score"][1] == 1  # one click only
+    assert sprite.variables["clicks"][1] == 1
+
+    engine.inputs.pointer = (100.0, 100.0)
+    engine.inputs.mouse_down = True
+    engine.tick()
+    assert engine.project.stage.variables["score"][1] == 2
+    assert sprite.variables["clicks"][1] == 1, "an off-sprite dart still broadcasts"
+
+
+def test_hardware_darts_broadcast_on_adjacent_ticks(tmp_path):
+    from pydartsnut_scratch.inputs import HardwareInputs
+
+    class Device:
+        def get_buttons(self):
+            return {}
+
+        def get_dart_hits(self):
+            return [(0, 64, 48)]
+
+    engine = project_from_blocks(tmp_path, {
+        "dart": hat("event_whenbroadcastreceived", "fired", fields={"BROADCAST_OPTION": ["dart", "dart"]}),
+        **MARK_ALIVE,
+    }, variables={"fired": ["fired", 0]})
+    engine.inputs = HardwareInputs(Device())
+    engine.green_flag()
+    for _ in range(2):
+        engine.inputs.poll()
+        engine.tick()
+    assert engine.project.sprites[0].variables["fired"][1] == 2
 
 
 def test_unsupported_opcode_logs_once_and_keeps_running(tmp_path, caplog):
@@ -828,7 +883,7 @@ def test_math_operators_follow_scratch(tmp_path):
         return blocks.REPORTERS["operator_mathop"](
             engine,
             target,
-            {"inputs": {"OPERATOR": [1, [10, operation]], "NUM": [1, [4, number]]}, "fields": {}},
+            {"inputs": {"NUM": [1, [4, number]]}, "fields": {"OPERATOR": [operation, None]}},
         )
 
     assert math("abs", "-3") == 3
@@ -852,11 +907,19 @@ def test_timer_counts_from_the_flag_and_resets(tmp_path):
 
 
 def test_distance_and_sensing_of_read_the_other_target(tmp_path):
-    engine = project_from_blocks(tmp_path, {})
+    engine = project_from_blocks(tmp_path, {
+        "distance": block("sensing_distanceto", inputs={"DISTANCETOMENU": [1, "menu"]}),
+        "menu": block("sensing_distancetomenu", fields={"DISTANCETOMENU": ["Beacon", None]}),
+        "pointer-distance": block("sensing_distanceto", inputs={"DISTANCETOMENU": [1, "pointer-menu"]}),
+        "pointer-menu": block("sensing_distancetomenu", fields={"DISTANCETOMENU": ["_mouse_", None]}),
+    })
     sprite = engine.project.sprites[0]
     sprite.x, sprite.y = 3.0, 4.0
     engine.project.stage.current_costume = 1
-    assert read(engine, "sensing_distanceto", OBJECT=[1, [11, "_stage_"]]) == 5.0
+    engine.project.sprites.append(Target("Beacon", x=6, y=8))
+    assert engine.evaluate(sprite, "distance") == 5.0
+    engine.inputs.pointer = (-3, -4)
+    assert engine.evaluate(sprite, "pointer-distance") == 10.0
     from pydartsnut_scratch import blocks
 
     stage = engine.project.stage
@@ -1022,6 +1085,9 @@ def test_when_timer_greater_than_fires_once_per_crossing(tmp_path):
         **MARK_ALIVE,
     }
     engine = project_from_blocks(tmp_path, blocks, variables={"fired": ["fired", 0]})
+    for _ in range(20):
+        engine.tick()
+    assert engine.project.sprites[0].variables["fired"][1] == 0, "idle condition hats must not run"
     engine.green_flag()
     for _ in range(20):
         engine.tick()
@@ -1029,6 +1095,9 @@ def test_when_timer_greater_than_fires_once_per_crossing(tmp_path):
     for _ in range(20):
         engine.tick()
     assert float(engine.project.sprites[0].variables["fired"][1]) == 1, "no second crossing"
+    engine.green_flag()
+    engine.tick(0.2)
+    assert engine.project.sprites[0].variables["fired"][1] == 1, "the flag resets the hat edge"
 
 
 def test_when_stage_clicked_fires_on_a_click_inside_the_stage(tmp_path):
@@ -1122,11 +1191,11 @@ def test_when_touching_object_hat_needs_a_rising_edge(tmp_path):
     assert float(engine.project.sprites[0].variables["fired"][1]) == 1, "the touch fired the hat"
 
 
-def test_custom_blocks_receive_arguments_and_can_recurse(tmp_path):
+def test_custom_blocks_bind_reporters_by_prototype_parameter_name(tmp_path):
     import json
 
     proccode = "add %s %s"
-    call_mutation = {"proccode": proccode, "argumentids": json.dumps(["a", "b"])}
+    call_mutation = {"proccode": proccode, "argumentids": json.dumps(["input0", "input1"])}
     blocks = {
         "hat": HAT | {"next": "call"},
         "definition": {
@@ -1137,7 +1206,7 @@ def test_custom_blocks_receive_arguments_and_can_recurse(tmp_path):
         "definition_proto": {
             "opcode": "procedures_prototype", "next": None, "parent": "definition",
             "inputs": {}, "fields": {}, "shadow": True, "topLevel": False,
-            "mutation": {"proccode": proccode, "argumentids": json.dumps(["a", "b"])},
+            "mutation": call_mutation | {"argumentnames": json.dumps(["a", "b"])},
         },
         "store": block("data_setvariableto", parent="definition",
                        inputs={"VALUE": [3, "sum", [10, ""]]},
@@ -1156,7 +1225,7 @@ def test_custom_blocks_receive_arguments_and_can_recurse(tmp_path):
         # the engine's assumption instead of the file format.
         "call": {
             "opcode": "procedures_call", "next": None, "parent": "hat",
-            "inputs": {"a": [1, [4, "2"]], "b": [1, [4, "3"]]},
+            "inputs": {"input0": [1, [4, "2"]], "input1": [1, [4, "3"]]},
             "fields": {}, "shadow": False, "topLevel": False,
             "mutation": call_mutation,
         },

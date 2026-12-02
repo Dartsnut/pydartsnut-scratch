@@ -136,8 +136,9 @@ def _check_segment(name: str) -> str | None:
     except FileNotFoundError:
         return f"shared memory {name!r} does not exist; the app must create it before launch"
     segment.close()
-    # Attaching registers the name for unlink-on-exit, which would delete the app's segment.
-    resource_tracker.unregister(segment._name, "shared_memory")
+    # Only POSIX registers attachments for unlink-on-exit.
+    if os.name == "posix":
+        resource_tracker.unregister(segment._name, "shared_memory")
     return None
 
 
