@@ -20,26 +20,79 @@ the app. The engine uses the `pydartsnut` 1.4.0 shared-memory ABI.
 
 ## Run
 
+The installed console script and the module entry point are equivalent:
+
 ```sh
-<engine-venv>/bin/python -m pydartsnut_scratch --sb3 project.sb3 --shm <PDI name> --data-store <dir> [--seed N]
+pydartsnut-scratch --sb3 project.sb3 --shm <PDI name> --data-store <dir> [--seed N]
+python -m pydartsnut_scratch --sb3 project.sb3 --shm <PDI name> --data-store <dir> [--seed N]
 ```
 
-The app launches exactly that command line. Errors that the user must read are
-one line on stderr, and the process exits non-zero.
+The app launches the same arguments through the module entry point. Errors that
+the user must read are one line on stderr, and the process exits non-zero.
 
 ## Contract
 
+The firmware pins an engine version and invokes the module entry point. The
+console script is equivalent and is useful for local checks.
+
+### Common arguments
+
+```text
+--sb3 PATH                 Scratch project to load (required for a run)
+--shm NAME                 PDI shared-memory segment (default: pdishm)
+--data-store DIR           app data directory (or DARTSNUT_DATA_STORE)
+--seed N                   deterministic random seed (or DARTSNUT_SCRATCH_SEED)
 ```
-argv:  <engine-venv>/bin/python -m pydartsnut_scratch --sb3 <abs path> --shm <PDI shared-memory name> --data-store <dir> [--seed N]
-env:   DARTSNUT_DATA_STORE=<dir>   (same value as --data-store)
-       DARTSNUT_SCRATCH_SEED=<N>   (optional; same value as --seed)
-control file: <data-store>/control.json, written atomically by the app, polled every tick:
-       {"seq": 12, "action": "greenflag"} | {"seq": 13, "action": "stop"}
-       apply only when seq is greater than the last seq applied; ignore unreadable/absent file
-frames: full panel 128x160 RGB888 = 61440 bytes, pushed through pydartsnut's update_frame_buffer
-stage area: 128x96 at the top of the panel (y 0..95); rows 96..159 black
-tick: 30 frames per second
+
+`--vocabulary` and `--census --sb3 PATH` are inspection commands and exit
+without attaching to the display. Unsupported or invalid input is reported as
+one line on stderr and exits with status 2.
+
+### Desktop mode (default)
+
+Without `--game` or `--widget-size`, the engine attaches to the PDI display and
+waits for atomically written `<data-store>/control.json` commands:
+
+```json
+{"seq": 12, "action": "greenflag"}
+{"seq": 13, "action": "stop"}
 ```
+
+Only a sequence greater than the last applied sequence is used; an absent or
+unreadable file is ignored. The full 128×160 panel is published as RGB888
+(61,440 bytes) through `update_frame_buffer`; the 128×96 Scratch stage is at
+the top and the remaining rows are black. The engine runs at 30 frames/s.
+
+### Native game mode
+
+Firmware starts a game with:
+
+```sh
+python -m pydartsnut_scratch --sb3 <absolute project path> --shm <PDI name> --game
+```
+
+`--game` starts the project immediately and does not read `control.json`. The
+stage occupies panel rows 0..95. Dart hits in rows 96..127 address the native
+controls: the left half is green flag and the right half is stop. Hits in rows
+128..159 are ignored. The six physical buttons map to Scratch `up arrow`,
+`down arrow`, `left arrow`, `right arrow`, `a`, and `b`; Scratch `space` is an
+alias for `a`. The frame remains the full 128×160 RGB888 panel.
+
+### Widget mode
+
+The desktop host can render the stage into its own RGB widget with:
+
+```sh
+python -m pydartsnut_scratch --sb3 <absolute project path> --shm <widget name> \
+  --widget-size <width> <height> [--params <host parameters>]
+```
+
+The host must create the shared-memory segment first. Its layout is one control
+byte followed by `width × height × 3` RGB888 bytes. The engine starts the
+project immediately, waits for the host to set the control byte to `1`, writes
+one frame, then clears it to `0`; it does not read hardware input. The stage is
+fit with nearest-neighbour scaling and centered in the widget; unused pixels
+are black. `--params` is accepted for host compatibility and ignored.
 
 ## What runs
 
