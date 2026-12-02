@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import signal
-import sys
 import time
-from multiprocessing import resource_tracker, shared_memory
 
 import numpy as np
 import skia
 
+from ._shm import attach_host_segment
 from .project import Project
 from .renderer import STAGE_HEIGHT, STAGE_WIDTH
 from .runtime import TICK, Engine
@@ -25,13 +23,7 @@ def run(project: Project, name: str, width: int, height: int) -> int:
         raise WidgetError("widget dimensions must be positive")
     expected = 1 + width * height * 3
     try:
-        if sys.version_info >= (3, 13):
-            segment = shared_memory.SharedMemory(name=name, track=False)
-        else:
-            segment = shared_memory.SharedMemory(name=name)
-            # On Python 3.12 the POSIX tracker registers even host-owned attachments.
-            if os.name == "posix":
-                resource_tracker.unregister(segment._name, "shared_memory")
+        segment = attach_host_segment(name)
     except FileNotFoundError as exc:
         raise WidgetError(f"shared memory {name!r} does not exist; the host must create it") from exc
     try:
@@ -77,12 +69,15 @@ def _animate(project: Project, buffer: memoryview, width: int, height: int) -> N
                 engine.step()
                 if first_frame or not engine.stopped:
                     image = engine.renderer.render_stage()
+                    color_type = skia.ColorType.kRGBA_8888_ColorType
+                    pixels = image.toarray(colorType=color_type)[..., :3]
+                    engine.remember_frame(pixels.tobytes())
                     if scaled is not None:
                         canvas.drawImageRect(image, destination, sampling)
-                        image = scaled.makeImageSnapshot()
+                        pixels = scaled.makeImageSnapshot().toarray(colorType=color_type)[..., :3]
                     if first_frame and (draw_width, draw_height) != (width, height):
                         frame.fill(0)
-                    stage[:] = image.toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)[..., :3]
+                    stage[:] = pixels
                     first_frame = False
                 buffer[0] = 0  # Publish only after all pixel writes have completed.
             delay = TICK - (time.perf_counter() - started)

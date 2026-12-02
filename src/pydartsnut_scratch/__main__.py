@@ -8,8 +8,9 @@ import os
 import random
 import sys
 import time
-from multiprocessing import resource_tracker, shared_memory
+from functools import partial
 
+from ._shm import attach_host_segment
 from .control import ControlFile
 from .project import ProjectError, load
 from .renderer import PANEL_BYTES
@@ -67,39 +68,16 @@ def _run(project, device, args) -> int:
     from .inputs import HardwareInputs
     from .runtime import TICK, Engine
 
-    inputs = HardwareInputs(device)
-    engine = Engine(project, inputs)
-    control = None
-    route_dart = None
-    stage = None
-    frame = bytearray(PANEL_BYTES)  # update_frame_buffer only accepts bytearray or .tobytes()
-    if args.game:
-        from functools import partial
-
-        from .game import STAGE_BYTES, paint_controls, route_dart as game_dart
-
-        route_dart = partial(game_dart, engine)
-        paint_controls(frame)
-        stage = memoryview(frame)[:STAGE_BYTES]
-        engine.green_flag()
-    else:
-        control = ControlFile(os.path.join(args.data_store, "control.json"))
-    deadline = time.perf_counter()
     try:
+        inputs = HardwareInputs(device)
+        engine = Engine(project, inputs)
+        if args.game:
+            next_frame = _game_frames(engine, inputs)
+        else:
+            next_frame = _desktop_frames(engine, inputs, args.data_store)
+        deadline = time.perf_counter()
         while device.running:
-            if control is not None:
-                for action in control.poll():
-                    if action == "greenflag":
-                        engine.green_flag()
-                    else:
-                        engine.stop()
-            inputs.poll(route_dart=route_dart)
-            pixels = engine.tick()
-            if stage is None:
-                frame[:] = pixels
-            else:
-                stage[:] = memoryview(pixels)[: len(stage)]
-            device.update_frame_buffer(frame)
+            device.update_frame_buffer(next_frame())
             deadline += TICK
             delay = deadline - time.perf_counter()
             if delay > 0:
@@ -111,6 +89,40 @@ def _run(project, device, args) -> int:
     finally:
         device.close()
     return 0
+
+
+def _desktop_frames(engine, inputs, data_store):
+    control = ControlFile(os.path.join(data_store, "control.json"))
+    frame = bytearray(PANEL_BYTES)  # The SDK requires a bytearray.
+
+    def next_frame():
+        for action in control.poll():
+            if action == "greenflag":
+                engine.green_flag()
+            else:
+                engine.stop()
+        inputs.poll()
+        frame[:] = engine.tick()
+        return frame
+
+    return next_frame
+
+
+def _game_frames(engine, inputs):
+    from .game import STAGE_BYTES, paint_controls, route_dart
+
+    frame = bytearray(PANEL_BYTES)
+    paint_controls(frame)
+    stage = memoryview(frame)[:STAGE_BYTES]
+    route = partial(route_dart, engine)
+    engine.green_flag()
+
+    def next_frame():
+        inputs.poll(route_dart=route)
+        stage[:] = memoryview(engine.tick())[:STAGE_BYTES]
+        return frame
+
+    return next_frame
 
 
 def _census(project) -> int:
@@ -159,13 +171,10 @@ def _check_segment(name: str) -> str | None:
     UI to one line.
     """
     try:
-        segment = shared_memory.SharedMemory(name=name, create=False)
+        segment = attach_host_segment(name)
     except FileNotFoundError:
         return f"shared memory {name!r} does not exist; the app must create it before launch"
     segment.close()
-    # Only POSIX registers attachments for unlink-on-exit.
-    if os.name == "posix":
-        resource_tracker.unregister(segment._name, "shared_memory")
     return None
 
 

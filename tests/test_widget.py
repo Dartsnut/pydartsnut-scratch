@@ -55,7 +55,9 @@ def launch(tmp_path):
          "blocks": {
              "flag": block("event_whenflagclicked", topLevel=True, next="start"),
              "start": block("motion_setx", next="pause", inputs={"X": [1, [12, "dart_x", "cfg"]]}),
-             "pause": block("control_wait", next="move", inputs={"DURATION": [1, [4, "0.2"]]}),
+             "pause": block("control_wait", next="sense", inputs={"DURATION": [1, [4, "0.2"]]}),
+             "sense": block("control_if", inputs={"CONDITION": [2, "touches"], "SUBSTACK": [2, "move"]}),
+             "touches": block("sensing_touchingcolor", inputs={"COLOR": [1, [9, "#ffffff"]]}),
              "move": block("motion_setx", inputs={"X": [1, [4, "96"]]}),
              "key": block("event_whenkeypressed", topLevel=True, next="hide",
                           fields={"KEY_OPTION": ["space", None]}),
@@ -124,7 +126,7 @@ def quit_engine(process, sig=signal.SIGTERM):
     ((64, 32), (11, 0, 53, 32), (23, 40)),
     ((128, 128), (0, 16, 128, 112), (38, 89)),
 ])
-def test_widget_autostarts_and_fits_the_entire_stage(launch, size, bounds, markers):
+def test_widget_fits_stage_and_moves_sprite_when_touching_colour(launch, size, bounds, markers):
     width, height = size
     used = width * height * 3 + 1
     with segment(used) as display:
