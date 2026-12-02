@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .renderer import panel_to_stage
@@ -47,15 +48,26 @@ class HardwareInputs(InputState):
         super().__init__()
         self.device = device
 
-    def poll(self) -> None:
+    def poll(self, *, route_dart: Callable[[int, int], bool] | None = None) -> None:
         self.buttons = {name: bool(value) for name, value in self.device.get_buttons().items()}
         hits = self.device.get_dart_hits()
-        self.mouse_down = bool(hits)
-        if hits:
-            _, px, py = hits[-1]
-            # A dart's (x, y) is a panel pixel: the square the hardware reports
-            # over is the panel's top 128x128, which is what the emulator draws
-            # into it. So it maps one to one, no rescaling into 160 rows.
+        if route_dart is None:
+            hit = hits[-1] if hits else None
+        else:
+            hit = None
+            self._discard_dart_hits = False
+            # Route every impact, then expose the last stage hit as usual.
+            for candidate in hits:
+                discarded_before = getattr(self, "_discard_dart_hits", False)
+                accepted = route_dart(candidate[1], candidate[2])
+                if getattr(self, "_discard_dart_hits", False) and not discarded_before:
+                    hit = None
+                if accepted:
+                    hit = candidate
+        self.mouse_down = bool(hit)
+        if hit is not None:
+            _, px, py = hit
+            # The SDK reports physical pixels in the panel's top 128x128.
             self.pointer = panel_to_stage(px, py)
 
     def dart_landed(self, was_down: bool) -> bool:

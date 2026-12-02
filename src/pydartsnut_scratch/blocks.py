@@ -933,6 +933,7 @@ def colour_touching_colour(engine, target, block) -> bool:
     if want is None or want2 is None or frame is None or box is None:
         return False
     width = 128
+    height = 96
     x0, y0, x1, y1 = box
     for y in range(y0, y1):
         for x in range(x0, x1):
@@ -942,7 +943,7 @@ def colour_touching_colour(engine, target, block) -> bool:
             for dy in (-1, 0, 1):
                 for dx in (-1, 0, 1):
                     nx, ny = x + dx, y + dy
-                    if not (x0 - 1 <= nx <= x1 and y0 - 1 <= ny <= y1):
+                    if not (0 <= nx < width and 0 <= ny < height):
                         continue
                     other = (ny * width + nx) * 3
                     if _near(frame[other : other + 3], want2):

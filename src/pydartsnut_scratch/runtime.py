@@ -325,6 +325,9 @@ class Engine:
     def timer(self) -> float:
         return self.time - self.timer_origin
 
+    def remember_frame(self, pixels: bytes) -> None:
+        self._frame = pixels
+
     def last_frame(self) -> bytes | None:
         """The frame most recently rendered, which colour sensing samples."""
         return self._frame

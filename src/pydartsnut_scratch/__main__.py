@@ -8,8 +8,9 @@ import os
 import random
 import sys
 import time
-from multiprocessing import resource_tracker, shared_memory
+from functools import partial
 
+from ._shm import attach_host_segment
 from .control import ControlFile
 from .project import ProjectError, load
 from .renderer import PANEL_BYTES
@@ -32,6 +33,14 @@ def main(argv: list[str] | None = None) -> int:
     seed = args.seed if args.seed is not None else _env_seed()
     if seed is not None:
         random.seed(seed)
+
+    if args.widget_size is not None:
+        from .widget import WidgetError, run
+
+        try:
+            return run(project, args.shm, *args.widget_size)
+        except WidgetError as exc:
+            return _fail(str(exc))
 
     missing = _check_segment(args.shm)
     if missing is not None:
@@ -59,20 +68,16 @@ def _run(project, device, args) -> int:
     from .inputs import HardwareInputs
     from .runtime import TICK, Engine
 
-    engine = Engine(project, HardwareInputs(device))
-    control = ControlFile(os.path.join(args.data_store, "control.json"))
-    frame = bytearray(PANEL_BYTES)  # update_frame_buffer only accepts bytearray or .tobytes()
-    deadline = time.perf_counter()
     try:
+        inputs = HardwareInputs(device)
+        engine = Engine(project, inputs)
+        if args.game:
+            next_frame = _game_frames(engine, inputs)
+        else:
+            next_frame = _desktop_frames(engine, inputs, args.data_store)
+        deadline = time.perf_counter()
         while device.running:
-            for action in control.poll():
-                if action == "greenflag":
-                    engine.green_flag()
-                else:
-                    engine.stop()
-            engine.inputs.poll()
-            frame[:] = engine.tick()
-            device.update_frame_buffer(frame)
+            device.update_frame_buffer(next_frame())
             deadline += TICK
             delay = deadline - time.perf_counter()
             if delay > 0:
@@ -84,6 +89,40 @@ def _run(project, device, args) -> int:
     finally:
         device.close()
     return 0
+
+
+def _desktop_frames(engine, inputs, data_store):
+    control = ControlFile(os.path.join(data_store, "control.json"))
+    frame = bytearray(PANEL_BYTES)  # The SDK requires a bytearray.
+
+    def next_frame():
+        for action in control.poll():
+            if action == "greenflag":
+                engine.green_flag()
+            else:
+                engine.stop()
+        inputs.poll()
+        frame[:] = engine.tick()
+        return frame
+
+    return next_frame
+
+
+def _game_frames(engine, inputs):
+    from .game import STAGE_BYTES, paint_controls, route_dart
+
+    frame = bytearray(PANEL_BYTES)
+    paint_controls(frame)
+    stage = memoryview(frame)[:STAGE_BYTES]
+    route = partial(route_dart, engine)
+    engine.green_flag()
+
+    def next_frame():
+        inputs.poll(route_dart=route)
+        stage[:] = memoryview(engine.tick())[:STAGE_BYTES]
+        return frame
+
+    return next_frame
 
 
 def _census(project) -> int:
@@ -132,13 +171,10 @@ def _check_segment(name: str) -> str | None:
     UI to one line.
     """
     try:
-        segment = shared_memory.SharedMemory(name=name, create=False)
+        segment = attach_host_segment(name)
     except FileNotFoundError:
         return f"shared memory {name!r} does not exist; the app must create it before launch"
     segment.close()
-    # Only POSIX registers attachments for unlink-on-exit.
-    if os.name == "posix":
-        resource_tracker.unregister(segment._name, "shared_memory")
     return None
 
 
@@ -160,10 +196,16 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--shm", default="pdishm", help="PDI shared memory segment created by the app")
     parser.add_argument(
+        "--widget-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
+        help="run without game input and fit the stage into an RGB widget rectangle",
+    )
+    parser.add_argument("--params", help="host widget parameters (ignored by Scratch)")
+    parser.add_argument(
         "--data-store",
         default=os.environ.get("DARTSNUT_DATA_STORE", "."),
         help="data store directory holding control.json",
     )
+    parser.add_argument("--game", action="store_true", help="start immediately with native game controls")
     parser.add_argument("--seed", type=int, default=None, help="seed for 'pick random'")
     return parser.parse_args(argv)
 
