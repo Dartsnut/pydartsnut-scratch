@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import time
+from contextlib import ExitStack
 from functools import partial
 
 from ._shm import attach_host_segment
@@ -65,29 +66,32 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(project, device, args) -> int:
+    from pydartsnut.audio import open_audio
+
     from .inputs import HardwareInputs
     from .runtime import TICK, Engine
 
     try:
-        inputs = HardwareInputs(device)
-        engine = Engine(project, inputs)
-        if args.game:
-            next_frame = _game_frames(engine, inputs)
-        else:
-            next_frame = _desktop_frames(engine, inputs, args.data_store)
-        deadline = time.perf_counter()
-        while device.running:
-            device.update_frame_buffer(next_frame())
-            deadline += TICK
-            delay = deadline - time.perf_counter()
-            if delay > 0:
-                time.sleep(delay)
-            elif delay < -1.0:
-                deadline = time.perf_counter()  # we fell far behind: resync instead of bursting
+        with ExitStack() as cleanup:
+            cleanup.callback(device.close)
+            inputs = HardwareInputs(device)
+            engine = Engine(project, inputs, audio_factory=open_audio)
+            cleanup.callback(engine.close_audio)
+            if args.game:
+                next_frame = _game_frames(engine, inputs)
+            else:
+                next_frame = _desktop_frames(engine, inputs, args.data_store)
+            deadline = time.perf_counter()
+            while device.running:
+                device.update_frame_buffer(next_frame())
+                deadline += TICK
+                delay = deadline - time.perf_counter()
+                if delay > 0:
+                    time.sleep(delay)
+                elif delay < -1.0:
+                    deadline = time.perf_counter()  # we fell far behind: resync instead of bursting
     except KeyboardInterrupt:
         pass
-    finally:
-        device.close()
     return 0
 
 

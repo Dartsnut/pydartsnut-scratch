@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import colorsys
 import math
+import re
 
 from . import values
 from .inputs import key_pressed
@@ -479,7 +480,7 @@ def all_at_once(engine, thread, block_id, block) -> bool:
         if len(thread.frames) <= depth or thread.done:
             break
         thread.step()
-        if thread.sleep_until > engine.time:
+        if engine.stopped or thread.sound_wait is not None or thread.sleep_until > engine.time:
             break
     return True
 
@@ -965,71 +966,77 @@ def askandwait(engine, thread, block_id, block) -> bool:
 
 
 def _sound(engine, thread, block):
-    wanted = _choice(engine, thread, block, "SOUND_MENU", "")
-    sounds = thread.target.sounds or engine.project.stage.sounds
-    if not sounds:
-        return None
-    if not wanted:
-        return sounds[0]
-    return next((sound for sound in sounds if sound.name.lower() == wanted), sounds[0])
+    menu = _menu_field(block, "SOUND_MENU")
+    wanted = menu or values.to_string(_value(engine, thread, block, "SOUND_MENU", ""))
+    sounds = thread.target.sounds
+    for sound in sounds:
+        if sound.name == wanted:
+            return sound
+    index = re.match(r"\s*([+-]?[0-9]+)", wanted)
+    return sounds[(int(index[1]) - 1) % len(sounds)] if sounds and index else None
 
 
 def play(engine, thread, block_id, block) -> bool:
-    sound = _sound(engine, thread, block)
-    # shortcut: nothing decodes or mixes samples — the panel has no audio sink
-    # yet (#54) — so a sound is scheduled for its real length but stays silent.
-    engine.warn("sound: the panel has no audio sink, so sounds are silent")
-    return False
+    return engine.play_sound(thread, _sound(engine, thread, block))
 
 
 def playuntildone(engine, thread, block_id, block) -> bool:
-    sound = _sound(engine, thread, block)
-    seconds = sound.seconds if sound is not None else 0.0
-    if seconds <= 0:
-        return False
-    engine.warn("sound: the panel has no audio sink, so sounds are silent")
-    thread.sleep_until = engine.time + seconds
-    return True
+    return engine.play_sound(thread, _sound(engine, thread, block), wait=True)
 
 
 def stopallsounds(engine, thread, block_id, block) -> bool:
-    return False  # nothing is playing, so there is nothing to stop
+    engine.stop_sounds()
+    return False
+
+
+def _sound_number(engine, thread, block, name):
+    value = _number(engine, thread, block, name)
+    return 0.0 if math.isnan(value) else value
+
+
+def _set_volume(engine, target, volume):
+    target.sound_volume = min(max(volume, 0.0), 100.0)
+    engine.sync_sound_effects(target)
 
 
 def setvolumeto(engine, thread, block_id, block) -> bool:
-    engine.sound_volume = min(max(_number(engine, thread, block, "VOLUME"), 0.0), 100.0)
+    _set_volume(engine, thread.target, _sound_number(engine, thread, block, "VOLUME"))
     return False
 
 
 def changevolumeby(engine, thread, block_id, block) -> bool:
-    engine.sound_volume = min(
-        max(engine.sound_volume + _number(engine, thread, block, "VOLUME"), 0.0), 100.0
-    )
+    change = _sound_number(engine, thread, block, "VOLUME")
+    _set_volume(engine, thread.target, thread.target.sound_volume + change)
     return False
 
 
-_SOUND_EFFECTS = ("pitch", "pan")
+_SOUND_EFFECT_LIMITS = {"pitch": 360.0, "pan": 100.0}
+
+
+def _set_sound_effect(engine, thread, block, *, change=False) -> bool:
+    name = _choice(engine, thread, block, "EFFECT", "pitch")
+    limit = _SOUND_EFFECT_LIMITS.get(name)
+    if limit is not None:
+        effects = thread.target.sound_effects
+        value = _sound_number(engine, thread, block, "VALUE")
+        if change:
+            value += effects.get(name, 0.0)
+        effects[name] = min(max(value, -limit), limit)
+        engine.sync_sound_effects(thread.target)
+    return False
 
 
 def seteffectto_sound(engine, thread, block_id, block) -> bool:
-    name = _choice(engine, thread, block, "EFFECT", "pitch")
-    if name in _SOUND_EFFECTS:
-        engine.sound_effects[name] = min(max(_number(engine, thread, block, "VALUE"), -100.0), 100.0)
-    return False
+    return _set_sound_effect(engine, thread, block)
 
 
 def changeeffectby_sound(engine, thread, block_id, block) -> bool:
-    name = _choice(engine, thread, block, "EFFECT", "pitch")
-    if name in _SOUND_EFFECTS:
-        engine.sound_effects[name] = min(
-            max(engine.sound_effects.get(name, 0.0) + _number(engine, thread, block, "VALUE"), -100.0),
-            100.0,
-        )
-    return False
+    return _set_sound_effect(engine, thread, block, change=True)
 
 
 def cleareffects_sound(engine, thread, block_id, block) -> bool:
-    engine.sound_effects.clear()
+    thread.target.sound_effects.clear()
+    engine.sync_sound_effects(thread.target)
     return False
 
 
@@ -1370,7 +1377,7 @@ REPORTERS = {
     "argument_reporter_string_number": argument,
     "argument_reporter_boolean": argument,
     "control_get_counter": lambda engine, target, block: engine.counter,
-    "sound_volume": lambda engine, target, block: engine.sound_volume,
+    "sound_volume": lambda engine, target, block: target.sound_volume,
     "sound_sounds_menu": menu("SOUND_MENU"),
     "sound_beats_menu": menu("BEATS"),
     "sound_effects_menu": menu("EFFECT"),

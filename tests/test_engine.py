@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
+import wave
 import zipfile
 from pathlib import Path
 
@@ -60,6 +62,10 @@ def project_from_blocks(
     costume: bool = False,
     variables: dict | None = None,
     stage_lists: dict | None = None,
+    *,
+    sounds: list[dict] | None = None,
+    sound_assets: dict[str, bytes] | None = None,
+    audio_sink=None,
 ) -> Engine:
     costumes = (
         [{"name": "ball", "md5ext": "ball.svg", "rotationCenterX": 10, "rotationCenterY": 10}]
@@ -84,6 +90,7 @@ def project_from_blocks(
                 "variables": variables or {},
                 "blocks": blocks,
                 "costumes": costumes,
+                "sounds": sounds or [],
                 "currentCostume": 0,
                 "layerOrder": 1,
                 "x": 0,
@@ -96,7 +103,9 @@ def project_from_blocks(
         archive.writestr("project.json", json.dumps(project))
         if costume:
             archive.writestr("ball.svg", BALL_SVG)
-    return Engine(load(path), InputState())
+        for filename, data in (sound_assets or {}).items():
+            archive.writestr(filename, data)
+    return Engine(load(path), InputState(), audio_factory=audio_sink)
 
 
 def test_frames_are_panel_sized_and_animate():
@@ -1023,7 +1032,7 @@ def test_stamp_marks_the_pen_layer(tmp_path):
     assert engine.renderer.pen_surface.makeImageSnapshot().toarray().sum() > 0
 
 
-def test_sound_volume_and_effects_are_state(tmp_path):
+def test_sound_volume_and_effects_are_state(tmp_path, caplog):
     blocks = {
         "hat": HAT | {"next": "quiet"},
         "quiet": block("sound_setvolumeto", next="louder", parent="hat",
@@ -1034,13 +1043,15 @@ def test_sound_volume_and_effects_are_state(tmp_path):
                        inputs={"VALUE": [1, [4, "50"]]},
                        fields={"EFFECT": ["pitch", None]}),
         "clear": block("sound_cleareffects", parent="pitch"),
+        "volume": block("sound_volume"),
     }
     engine = project_from_blocks(tmp_path, blocks)
     engine.green_flag()
     engine.tick()
     engine.tick()
-    assert engine.sound_volume == 100.0, "the volume clamps at 100"
-    assert engine.sound_effects == {}, "clearing effects empties the map"
+    target = engine.project.sprites[0]
+    assert engine.evaluate(target, "volume") == 100.0
+    assert not any("no audio sink" in record.getMessage() for record in caplog.records)
 
 
 def test_play_untildone_waits_for_the_sound_length(tmp_path, caplog):
@@ -1053,10 +1064,10 @@ def test_play_untildone_waits_for_the_sound_length(tmp_path, caplog):
                        inputs={"VALUE": [1, [4, "1"]]},
                        fields={"VARIABLE": ["done", "done"]}),
     }
-    engine = project_from_blocks(tmp_path, blocks, variables={"done": ["done", 0]})
-    from pydartsnut_scratch.project import Sound
-
-    engine.project.sprites[0].sounds = [Sound("beep", 0.5)]
+    engine = project_from_blocks(
+        tmp_path, blocks, variables={"done": ["done", 0]},
+        sounds=[BEEP | {"sampleCount": 4000}],
+    )
     engine.green_flag()
     for _ in range(5):
         engine.tick()
@@ -1064,7 +1075,172 @@ def test_play_untildone_waits_for_the_sound_length(tmp_path, caplog):
     for _ in range(20):
         engine.tick()
     assert str(engine.project.sprites[0].variables["done"][1]) == "1"
-    assert any("no audio sink" in record.getMessage() for record in caplog.records)
+    engine.green_flag()
+    engine.step()
+    assert sum("no audio sink" in record.getMessage() for record in caplog.records) == 1
+
+
+BEEP = {"name": "beep", "md5ext": "beep.wav", "sampleCount": 2, "rate": 8000}
+PCM = b"\x00\x10\x00\xf0"
+
+
+def wav(pcm=PCM, width=2):
+    asset = io.BytesIO()
+    with wave.open(asset, "wb") as file:
+        file.setparams((1, width, 8000, 0, "NONE", "not compressed"))
+        file.writeframes(pcm)
+    return asset.getvalue()
+
+
+class RecordingAudioSink:
+    def __init__(self):
+        self.voices = []
+        self.playing = set()
+        self.closed = False
+
+    def play(self, pcm, sample_rate, channels, **effects):
+        handle = len(self.voices)
+        self.voices.append((pcm, sample_rate, channels, effects))
+        self.playing.add(handle)
+        return handle
+
+    def is_playing(self, handle):
+        return handle in self.playing
+
+    def set_effects(self, handle, **effects):
+        self.voices[handle][3].update(effects)
+
+    def stop_all(self):
+        self.playing.clear()
+
+    def close(self):
+        self.stop_all()
+        self.closed = True
+
+
+def test_sound_wait_uses_its_sink_handle_while_other_sounds_overlap(tmp_path, caplog):
+    sink = RecordingAudioSink()
+    blocks = {
+        "hat": HAT | {"next": "warp"},
+        "warp": block("control_all_at_once", inputs={"SUBSTACK": [2, "start"]}),
+        "start": block("sound_play", next="wait", inputs={"SOUND_MENU": [1, [10, "beep"]]}),
+        "wait": block("sound_playuntildone", next="done", inputs={"SOUND_MENU": [1, [10, "beep"]]}),
+        "done": block("data_setvariableto", inputs={"VALUE": [1, [4, "1"]]},
+                      fields={"VARIABLE": ["done", "done"]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"done": ["done", 0]},
+                                 sounds=[BEEP], sound_assets={"beep.wav": wav()}, audio_sink=lambda: sink)
+    engine.green_flag()
+    engine.step()
+    assert sink.playing == {0, 1}
+    assert sink.voices[0] == (PCM, 8000, 1, {"volume": 1.0, "pitch": 1.0, "pan": 0.0})
+    engine.step(dt=2)
+    variable = engine.project.sprites[0].variables["done"]
+    assert variable[1] == 0
+    sink.playing.remove(1)
+    engine.step()
+    assert str(variable[1]) == "1"
+    assert sink.playing == {0}
+    assert not any("no audio sink" in record.getMessage() for record in caplog.records)
+
+
+def test_sound_effects_change_active_playback_and_reset(tmp_path):
+    sink = RecordingAudioSink()
+    blocks = {
+        "hat": HAT | {"next": "start"},
+        "start": block("sound_play", inputs={"SOUND_MENU": [1, [10, "beep"]]}),
+        "mix": hat("event_whenbroadcastreceived", "volume", fields={"BROADCAST_OPTION": ["mix", None]}),
+        "volume": block("sound_setvolumeto", next="pitch", inputs={"VOLUME": [1, [4, "40"]]}),
+        "pitch": block("sound_seteffectto", next="pan", inputs={"VALUE": [1, [4, "900"]]},
+                       fields={"EFFECT": ["PITCH", None]}),
+        "pan": block("sound_changeeffectby", inputs={"VALUE": [1, [4, "-150"]]},
+                     fields={"EFFECT": ["pan", None]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, sounds=[BEEP],
+                                 sound_assets={"beep.wav": wav(b"\x00\xff", width=1)},
+                                 audio_sink=lambda: sink)
+    engine.green_flag()
+    engine.step()
+    engine.start_broadcast("mix")
+    engine.step()
+    assert sink.voices[0] == (b"\x00\x80\x00\x7f", 8000, 1,
+                               {"volume": 0.4, "pitch": 8.0, "pan": -1.0})
+    engine.green_flag()
+    assert not sink.playing
+    engine.step()
+    assert sink.voices[1][3] == {"volume": 0.4, "pitch": 1.0, "pan": 0.0}
+    engine.stop()
+    assert not sink.playing
+    engine.close_audio()
+    assert sink.closed
+
+
+def test_sound_factory_stays_lazy_and_unavailable_audio_warns_once(tmp_path, caplog):
+    opened = []
+
+    def unavailable():
+        opened.append(True)
+        return None
+
+    blocks = {
+        "hat": HAT | {"next": "unavailable"},
+        "unavailable": block("sound_play", inputs={"SOUND_MENU": [1, [10, "no such sound"]]}),
+        "broadcast": hat("event_whenbroadcastreceived", "play", fields={"BROADCAST_OPTION": ["play", None]}),
+        "play": block("sound_play", inputs={"SOUND_MENU": [1, [10, "beep"]]}),
+    }
+    engine = project_from_blocks(tmp_path, blocks, sounds=[BEEP], audio_sink=unavailable)
+    engine.green_flag()
+    engine.step()
+    assert not opened
+    assert not caplog.records
+    for _ in range(2):
+        engine.start_broadcast("play")
+        engine.step()
+    assert opened == [True]
+    assert sum("no audio sink" in record.getMessage() for record in caplog.records) == 1
+
+
+def test_stop_all_sounds_releases_a_wait_in_another_script(tmp_path):
+    sink = RecordingAudioSink()
+    blocks = {
+        "hat": HAT | {"next": "wait"},
+        "wait": block("sound_playuntildone", next="done", inputs={"SOUND_MENU": [1, [10, "beep"]]}),
+        "done": block("data_setvariableto", inputs={"VALUE": [1, [4, "1"]]},
+                      fields={"VARIABLE": ["done", "done"]}),
+        "other": HAT | {"next": "stop"},
+        "stop": block("sound_stopallsounds"),
+    }
+    engine = project_from_blocks(tmp_path, blocks, variables={"done": ["done", 0]},
+                                 sounds=[BEEP | {"sampleCount": 800000}],
+                                 sound_assets={"beep.wav": wav()}, audio_sink=lambda: sink)
+    engine.green_flag()
+    engine.step()
+    assert not sink.playing
+    engine.step()
+    assert str(engine.project.sprites[0].variables["done"][1]) == "1"
+
+
+@pytest.mark.parametrize("asset", [None, b"truncated WAV"])
+def test_sound_never_reads_external_paths_and_skips_unusable_assets(tmp_path, caplog, asset):
+    external = tmp_path / "external.wav"
+    external.write_bytes(wav())
+    sink = RecordingAudioSink()
+    blocks = {
+        "hat": HAT | {"next": "play"},
+        "play": block("sound_playuntildone", next="done", inputs={"SOUND_MENU": [1, [10, "beep"]]}),
+        "done": block("data_setvariableto", inputs={"VALUE": [1, [4, "1"]]},
+                      fields={"VARIABLE": ["done", "done"]}),
+    }
+    name = str(external) if asset is None else "beep.wav"
+    engine = project_from_blocks(tmp_path, blocks, variables={"done": ["done", 0]},
+                                 sounds=[BEEP | {"md5ext": name, "sampleCount": 800000}],
+                                 sound_assets=None if asset is None else {name: asset},
+                                 audio_sink=lambda: sink)
+    engine.green_flag()
+    engine.step()
+    assert not sink.voices
+    assert str(engine.project.sprites[0].variables["done"][1]) == "1"
+    assert any("unplayable" in record.getMessage() for record in caplog.records)
 
 
 def hat(opcode, body, fields=None, inputs=None):

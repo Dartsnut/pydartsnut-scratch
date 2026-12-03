@@ -5,10 +5,13 @@ from __future__ import annotations
 import colorsys
 import logging
 import math
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from . import blocks as impl
+from .audio import AudioSink
 from .inputs import BUTTON_KEYS, InputState, resolve_key
-from .project import Project, Target
+from .project import Project, Sound, Target
 from .renderer import Renderer, point_in_sprite
 from .values import to_string
 
@@ -66,6 +69,14 @@ class Glide:
         self.done = False
 
 
+@dataclass(slots=True)
+class Playback:
+    target: Target
+    handle: object | None
+    ends: float = 0.0
+    playing: bool = True
+
+
 class Thread:
     __slots__ = (
         "done",
@@ -74,6 +85,7 @@ class Thread:
         "glide",
         "on_resume",
         "sleep_until",
+        "sound_wait",
         "counters",
         "target",
         "top",
@@ -91,6 +103,7 @@ class Thread:
         self.top = top
         self.frames = [Frame(block_id)]
         self.sleep_until = 0.0
+        self.sound_wait: Playback | None = None
         # Work a block must do when its sleep ends, before the next block runs:
         # `say for secs` clears its balloon this way.
         self.on_resume: list = []
@@ -111,6 +124,7 @@ class Thread:
         self.frames = [Frame(block_id)]
         self.done = block_id is None
         self.sleep_until = 0.0
+        self.sound_wait = None
         self.on_resume.clear()
         self.waiting_on.clear()
         self.waiter = None
@@ -158,7 +172,13 @@ def _iterate(frame: Frame) -> bool:
 
 
 class Engine:
-    def __init__(self, project: Project, inputs: InputState | None = None) -> None:
+    def __init__(
+        self,
+        project: Project,
+        inputs: InputState | None = None,
+        *,
+        audio_factory: Callable[[], AudioSink | None] | None = None,
+    ) -> None:
         self.project = project
         self.inputs = inputs if inputs is not None else InputState()
         self.renderer = Renderer(project)
@@ -188,12 +208,14 @@ class Engine:
         self.pen_size = 1.0
         # Scratch 2's shade is a separate dial: 50 is the colour as set.
         self.pen_shade = 50.0
-        self.sound_volume = 100.0
-        self.sound_effects: dict[str, float] = {}
+        self._audio_factory = audio_factory
+        self._audio_sink: AudioSink | None = None
+        self._playing: list[Playback] = []
 
     # --- control ---------------------------------------------------------
 
     def green_flag(self) -> None:
+        self._reset_audio()
         self.stopped = False
         self._started = True
         # A dart or press that landed while nothing ran is gone, not queued: the
@@ -212,6 +234,7 @@ class Engine:
     def stop(self) -> None:
         self.stopped = True
         self.threads.clear()
+        self._reset_audio()
         self.project.clear_clones()
 
     def tick(self, dt: float = TICK) -> bytes:
@@ -226,8 +249,16 @@ class Engine:
         if self.stopped:
             self._poll_inputs(fire=False)
             return
+        if self._playing:
+            self._poll_audio()
         self._poll_hats()
         for thread in list(self.threads):
+            if self.stopped:
+                break
+            if thread.sound_wait is not None:
+                if thread.sound_wait.playing:
+                    continue
+                thread.sound_wait = None
             if thread.sleep_until <= self.time:
                 for callback in thread.on_resume:
                     callback()
@@ -239,6 +270,77 @@ class Engine:
                 thread.step()
         self.threads = [thread for thread in self.threads if not thread.done]
         self._stroke_pens()
+
+    # --- sound -----------------------------------------------------------
+
+    def play_sound(self, thread: Thread, sound: Sound | None, *, wait: bool = False) -> bool:
+        if sound is None:
+            return False
+        if self._audio_factory is not None:
+            factory, self._audio_factory = self._audio_factory, None
+            self._audio_sink = factory()
+        sink = self._audio_sink
+        if sink is None:
+            self.warn("sound: the panel has no audio sink, so sounds are silent")
+            if not wait or not math.isfinite(sound.seconds) or sound.seconds <= 0:
+                return False
+            voice = Playback(thread.target, None, self.time + sound.seconds)
+        else:
+            samples = sound.samples
+            if samples is None:
+                self.warn(f"sound: missing or unplayable WAV asset for {sound.name!r}")
+                return False
+            volume, pitch, pan = _audio_mix(thread.target)
+            handle = sink.play(*samples, volume=volume, pitch=pitch, pan=pan)
+            if handle is None:
+                return False
+            voice = Playback(thread.target, handle)
+        self._playing.append(voice)
+        if wait:
+            thread.sound_wait = voice
+        return wait
+
+    def sync_sound_effects(self, target: Target) -> None:
+        sink = self._audio_sink
+        if sink is None or not self._playing:
+            return
+        volume, pitch, pan = _audio_mix(target)
+        for voice in self._playing:
+            if voice.target is target:
+                sink.set_effects(voice.handle, volume=volume, pitch=pitch, pan=pan)
+
+    def _poll_audio(self) -> None:
+        sink = self._audio_sink
+        for index in range(len(self._playing) - 1, -1, -1):
+            voice = self._playing[index]
+            playing = self.time < voice.ends if sink is None else sink.is_playing(voice.handle)
+            if not playing:
+                voice.playing = False
+                del self._playing[index]
+
+    def _forget_playbacks(self) -> None:
+        for voice in self._playing:
+            voice.playing = False
+        self._playing.clear()
+
+    def stop_sounds(self) -> None:
+        if self._playing and self._audio_sink is not None:
+            self._audio_sink.stop_all()
+        self._forget_playbacks()
+
+    def _reset_audio(self) -> None:
+        self.stop_sounds()
+        for target in self.project.targets():
+            target.sound_effects.clear()
+
+    def close_audio(self) -> None:
+        self._audio_factory = None
+        self._forget_playbacks()
+        sink, self._audio_sink = self._audio_sink, None
+        if sink is not None:
+            sink.close()
+
+    # --- movement --------------------------------------------------------
 
     def _advance_glide(self, thread: Thread) -> None:
         glide = thread.glide
@@ -504,6 +606,13 @@ class Engine:
             return
         self._warned.add(message)
         log.warning(message)
+
+
+def _audio_mix(target: Target) -> tuple[float, float, float]:
+    # Scratch sound pitch changes by one octave per 120 units.
+    pitch = 2.0 ** (target.sound_effects.get("pitch", 0.0) / 120.0)
+    return target.sound_volume / 100.0, pitch, target.sound_effects.get("pan", 0.0) / 100.0
+
 
 
 def _primitive(entry, default):

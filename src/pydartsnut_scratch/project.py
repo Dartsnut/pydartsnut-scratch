@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import zipfile
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
+from .audio import decode_wav
 from .costume import Costume, CostumeError, load_costume
 
 
@@ -19,10 +21,16 @@ CLONE_LIMIT = 300
 
 @dataclass
 class Sound:
-    """A sound's metadata; its samples are not decoded, only its length."""
+    """A sound's headless duration and optional embedded WAV asset."""
 
     name: str
     seconds: float = 0.0
+    _wav: bytes | None = field(default=None, repr=False, compare=False)
+
+    @cached_property
+    def samples(self) -> tuple[bytes, int, int] | None:
+        asset, self._wav = self._wav, None
+        return decode_wav(asset) if asset is not None else None
 
 
 @dataclass
@@ -39,6 +47,8 @@ class Target:
     layer_order: int = 0
     costumes: list[Costume] = field(default_factory=list)
     sounds: list[Sound] = field(default_factory=list)
+    sound_volume: float = 100.0
+    sound_effects: dict[str, float] = field(default_factory=dict)
     blocks: dict[str, dict] = field(default_factory=dict)
     variables: dict[str, list] = field(default_factory=dict)
     lists: dict[str, list] = field(default_factory=dict)
@@ -118,6 +128,9 @@ class Project:
             current_costume=source.current_costume,
             layer_order=source.layer_order,
             costumes=source.costumes,
+            sounds=source.sounds,
+            sound_volume=source.sound_volume,
+            sound_effects=dict(source.sound_effects),
             blocks=source.blocks,
             variables={key: [entry[0], entry[1]] for key, entry in source.variables.items()},
             effects=dict(source.effects),
@@ -195,22 +208,34 @@ def _blocks(entries: dict) -> dict[str, dict]:
     return blocks
 
 
+def _load_sound(entry: dict, assets: dict[str, bytes]) -> Sound:
+    asset_id = entry.get("assetId")
+    data_format = entry.get("dataFormat")
+    key = entry.get("md5ext") or (f"{asset_id}.{data_format}" if asset_id and data_format else "")
+    # Scratch stores hash-named assets at the archive root. Never interpret a reference as a path.
+    asset = None
+    if isinstance(key, str) and key.lower().endswith(".wav") and not any(c in key for c in "/\\:"):
+        asset = assets.get(key)
+    try:
+        rate = float(entry.get("rate") or 0)
+        seconds = float(entry.get("sampleCount") or 0) / rate if rate > 0 else 0.0
+    except (TypeError, ValueError, OverflowError):
+        seconds = 0.0
+    return Sound(str(entry.get("name") or "sound"), seconds, asset)
+
+
 def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     # Each costume is rasterised exactly once, at load; the centre is per entry,
     # so entries sharing an md5 are deliberately not shared.
     costumes = [load_costume(costume, assets) for costume in entry.get("costumes") or []]
     sounds = [
-        Sound(
-            name=str(sound.get("name") or "sound"),
-            seconds=(
-                float(sound.get("sampleCount") or 0) / float(sound.get("rate") or 48000)
-                if sound.get("rate")
-                else 0.0
-            ),
-        )
+        _load_sound(sound, assets)
         for sound in entry.get("sounds") or []
         if isinstance(sound, dict)
     ]
+    volume = entry.get("volume")
+    if not isinstance(volume, (int, float)):
+        volume = 100.0
     current = int(entry.get("currentCostume") or 0)
     if costumes:
         current = min(max(current, 0), len(costumes) - 1)
@@ -227,6 +252,7 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
         layer_order=int(entry.get("layerOrder") or 0),
         costumes=costumes,
         sounds=sounds,
+        sound_volume=float(min(max(0.0, volume), 100.0)),
         blocks=_blocks(entry.get("blocks") or {}),
         variables={
             str(key): [str(value[0]), value[1]]
