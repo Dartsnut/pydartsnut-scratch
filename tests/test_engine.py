@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import skia
 
 from pydartsnut_scratch import blocks, opcodes
 from pydartsnut_scratch.inputs import InputState
@@ -105,6 +106,17 @@ def test_frames_are_panel_sized_and_animate():
     assert all(len(frame) == PANEL_BYTES for frame in frames)
     assert frames[0] != bytes(PANEL_BYTES), "the backdrop should paint something"
     assert len({frames[0], frames[30], frames[-1]}) > 1, "nothing moved"
+
+
+@pytest.mark.parametrize("color_type", [skia.kRGBA_8888_ColorType, skia.kBGRA_8888_ColorType])
+def test_panel_frame_preserves_rgb_on_either_surface_format(tmp_path, color_type):
+    engine = project_from_blocks(tmp_path, {}, costume=True)
+    surface = engine.renderer.surface
+    engine.renderer.surface = skia.Surface.MakeRaster(
+        skia.ImageInfo.Make(surface.width(), surface.height(), color_type, skia.kPremul_AlphaType)
+    )
+    pixel = (surface.width() * (surface.height() // 2) + surface.width() // 2) * 3
+    assert engine.tick()[pixel:pixel + 3] == bytes.fromhex("3366cc")
 
 
 def test_backdrop_paint_does_not_inherit_the_last_sprites_effects():

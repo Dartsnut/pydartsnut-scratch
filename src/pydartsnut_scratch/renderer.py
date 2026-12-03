@@ -232,7 +232,7 @@ class Renderer:
         return self.surface.makeImageSnapshot()
 
     def render(self) -> bytes:
-        pixels = self.render_stage().toarray()  # premultiplied, composited over opaque black
+        pixels = self.render_stage().toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)
         self.frame[:STAGE_HEIGHT] = pixels[..., :3]
         self.frame[STAGE_HEIGHT:] = 0
         return self.frame.tobytes()
