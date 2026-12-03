@@ -16,7 +16,8 @@ python3.12 -m venv .venv
 On Windows, use `py -3.12 -m venv .venv` and run the Python commands with
 `.venv\Scripts\python.exe`. For desktop development, point
 `DARTSNUT_SCRATCH_ENGINE_DEV` at the absolute path to `.venv` before launching
-the app. The engine uses `pydartsnut` 1.5.0 with its audio extra.
+the app. Installing the engine also installs its `miniaudio` playback dependency
+and the `pydartsnut` hardware SDK.
 
 ## Run
 
@@ -112,9 +113,10 @@ the most recent landing position. The six panel buttons map to the arrows,
   Thin artwork and grazing collisions can differ from Scratch's 480×360 stage.
 - Some graphic effects are approximations. SVG text uses installed fonts, and
   SVG styles and grouped image/text compositing have limited support.
-- Game and desktop preview play WAV sounds. If no audio output is available,
-  sounds remain silent and `play until done` uses the asset duration. Widget
-  mode remains silent.
+- Game and desktop preview play embedded PCM WAV sounds through the engine's
+  native mixer. The desktop mute setting uses `SDL_AUDIODRIVER=dummy` to route
+  playback to a silent output. If audio output is unavailable, `play until done`
+  uses the asset duration. Widget mode remains silent.
 - Stage monitors and `sensing_setdragmode` are unsupported.
 
 ## Develop

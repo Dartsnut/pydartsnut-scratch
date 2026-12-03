@@ -66,8 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(project, device, args) -> int:
-    from pydartsnut.audio import open_audio
-
+    from .audio import open_audio
     from .inputs import HardwareInputs
     from .runtime import TICK, Engine
 
