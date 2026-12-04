@@ -308,6 +308,41 @@ def test_a_landed_dart_clicks_the_sprite_and_broadcasts(tmp_path):
     assert sprite.variables["clicks"][1] == 1, "an off-sprite dart still broadcasts"
 
 
+def test_click_broadcast_moves_the_receiver_on_the_same_tick(tmp_path):
+    engine = project_from_blocks(tmp_path, {
+        "click": block("event_whenthisspriteclicked", next="send", top=True),
+        "send": block("event_broadcast", parent="click", inputs={"BROADCAST_INPUT": [1, [11, "start", "start"]]}),
+        "receive": block("event_whenbroadcastreceived", next="move", top=True,
+                         fields={"BROADCAST_OPTION": ["start", "start"]}),
+        "move": block("motion_movesteps", parent="receive", inputs={"STEPS": [1, [4, "10"]]}),
+    }, costume=True)
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    engine.inputs.pointer = (0, 0)
+    engine.inputs.mouse_down = True
+    engine.tick()
+    assert sprite.x == 10
+    engine.tick()
+    assert sprite.x == 10
+
+
+def test_broadcast_to_own_hat_restarts_on_the_next_tick(tmp_path):
+    engine = project_from_blocks(tmp_path, {
+        "flag": HAT | {"next": "start"},
+        "start": block("event_broadcast", inputs={"BROADCAST_INPUT": [1, [11, "ping", "ping"]]}),
+        "receive": block("event_whenbroadcastreceived", next="count", top=True,
+                         fields={"BROADCAST_OPTION": ["ping", "ping"]}),
+        "count": block("data_changevariableby", next="again", fields={"VARIABLE": ["hits", "hits"]},
+                       inputs={"VALUE": [1, [4, "1"]]}),
+        "again": block("event_broadcast", inputs={"BROADCAST_INPUT": [1, [11, "ping", "ping"]]}),
+    }, variables={"hits": ["hits", 0]})
+    sprite = engine.project.sprites[0]
+    engine.green_flag()
+    for expected in (1, 2, 3):
+        engine.tick()
+        assert sprite.variables["hits"][1] == expected
+
+
 def test_hardware_darts_broadcast_on_adjacent_ticks(tmp_path):
     from pydartsnut_scratch.inputs import HardwareInputs
 
@@ -777,13 +812,8 @@ def test_stop_other_scripts_spares_the_running_one(tmp_path):
         "alive": block("data_setvariableto", parent="kill",
                        inputs={"VALUE": [1, [4, "1"]]},
                        fields={"VARIABLE": ["alive", "alive"]}),
-        "sleeper": {
-            "opcode": "event_whenflagclicked", "next": "sleep", "parent": None,
-            "inputs": {}, "fields": {}, "shadow": False, "topLevel": True, "x": 0, "y": 0,
-        },
-        "sleep": block("control_wait", next="slain", parent="sleeper",
-                       inputs={"DURATION": [1, [4, "1"]]}),
-        "slain": block("data_setvariableto", parent="sleep",
+        "other": HAT | {"next": "slain"},
+        "slain": block("data_setvariableto", parent="other",
                        inputs={"VALUE": [1, [4, "1"]]},
                        fields={"VARIABLE": ["slain", "slain"]}),
     }
@@ -1047,9 +1077,10 @@ def test_sound_volume_and_effects_are_state(tmp_path, caplog):
     }
     engine = project_from_blocks(tmp_path, blocks)
     engine.green_flag()
-    engine.tick()
-    engine.tick()
     target = engine.project.sprites[0]
+    engine.tick()
+    assert engine.evaluate(target, "volume") == 40.0
+    engine.tick()
     assert engine.evaluate(target, "volume") == 100.0
     assert not any("no audio sink" in record.getMessage() for record in caplog.records)
 
@@ -1162,6 +1193,8 @@ def test_sound_effects_change_active_playback_and_reset(tmp_path):
     engine.green_flag()
     engine.step()
     engine.start_broadcast("mix")
+    engine.step()
+    assert sink.voices[0][3] == {"volume": 0.4, "pitch": 1.0, "pan": 0.0}
     engine.step()
     assert sink.voices[0] == (b"\x00\x80\x00\x7f", 8000, 1,
                                {"volume": 0.4, "pitch": 8.0, "pan": -1.0})

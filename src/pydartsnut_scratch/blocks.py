@@ -512,11 +512,9 @@ def stop(engine, thread, block_id, block) -> bool:
         thread.frames.clear()
         thread.done = True
         return True
-    engine.threads = [
-        other
-        for other in engine.threads
-        if other is thread or other.target is not thread.target
-    ]
+    for other in engine.threads:
+        if other is not thread and other.target is thread.target:
+            other.done = True
     return False
 
 
@@ -994,20 +992,20 @@ def _sound_number(engine, thread, block, name):
     return 0.0 if math.isnan(value) else value
 
 
-def _set_volume(engine, target, volume):
+def _set_volume(engine, target, volume) -> bool:
     target.sound_volume = min(max(volume, 0.0), 100.0)
     engine.sync_sound_effects(target)
+    # Scratch applies the volume immediately and resumes the script next tick.
+    return True
 
 
 def setvolumeto(engine, thread, block_id, block) -> bool:
-    _set_volume(engine, thread.target, _sound_number(engine, thread, block, "VOLUME"))
-    return False
+    return _set_volume(engine, thread.target, _sound_number(engine, thread, block, "VOLUME"))
 
 
 def changevolumeby(engine, thread, block_id, block) -> bool:
     change = _sound_number(engine, thread, block, "VOLUME")
-    _set_volume(engine, thread.target, thread.target.sound_volume + change)
-    return False
+    return _set_volume(engine, thread.target, thread.target.sound_volume + change)
 
 
 _SOUND_EFFECT_LIMITS = {"pitch": 360.0, "pan": 100.0}

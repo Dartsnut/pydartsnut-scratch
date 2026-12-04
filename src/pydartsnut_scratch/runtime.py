@@ -7,6 +7,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import islice
 
 from . import blocks as impl
 from .audio import AudioSink
@@ -32,6 +33,7 @@ HATS = frozenset(
 )
 
 TICK = 1 / 30
+NEW_THREADS_PER_TICK = 1024
 log = logging.getLogger(__name__)
 
 
@@ -252,9 +254,13 @@ class Engine:
         if self._playing:
             self._poll_audio()
         self._poll_hats()
-        for thread in list(self.threads):
+        # Scratch's current pass sees appended hats. Bound new threads so chains of
+        # clones that spawn and delete one another still yield to the next frame.
+        for thread in islice(self.threads, len(self.threads) + NEW_THREADS_PER_TICK):
             if self.stopped:
                 break
+            if thread.done:
+                continue
             if thread.sound_wait is not None:
                 if thread.sound_wait.playing:
                     continue
@@ -368,22 +374,16 @@ class Engine:
                     continue
                 if match is not None and not match(block):
                     continue
-                # Scratch runs one thread per hat per target: firing it again
-                # restarts the script from the top instead of stacking another
-                # copy, which is what a `broadcast` inside a `forever` relies on.
-                running = next(
-                    (
-                        thread
-                        for thread in self.threads
-                        if thread.target is target and thread.top == block_id and not thread.done
-                    ),
-                    None,
-                )
-                if running is None:
-                    running = Thread(self, target, block.get("next"), block_id)
-                    self.threads.append(running)
+                running = Thread(self, target, block.get("next"), block_id)
+                # Re-firing a hat replaces its slot, even if the previous script
+                # finished this pass. A slot the scheduler has passed runs next tick.
+                for index, previous in enumerate(self.threads):
+                    if previous.target is target and previous.top == block_id:
+                        previous.done = True
+                        self.threads[index] = running
+                        break
                 else:
-                    running.restart(block.get("next"))
+                    self.threads.append(running)
                 started.append(running)
         return started
 
@@ -439,7 +439,9 @@ class Engine:
 
     def delete_clone(self, clone) -> None:
         self.project.remove_clone(clone)
-        self.threads = [thread for thread in self.threads if thread.target is not clone]
+        for thread in self.threads:
+            if thread.target is clone:
+                thread.done = True
 
     def switch_backdrop(self, choice: object) -> list[Thread]:
         """Point the stage at a costume, then fire the backdrop hats it wakes."""
