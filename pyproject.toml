@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pydartsnut-scratch"
-version = "0.4.0"
+version = "0.4.1"
 description = "Scratch 3 interpreter for the Dartsnut panel"
 readme = "README.md"
 requires-python = ">=3.12"

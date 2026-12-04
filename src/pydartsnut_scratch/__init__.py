@@ -1,3 +1,3 @@
 """Tracer Scratch 3 runtime for the Dartsnut panel."""
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
