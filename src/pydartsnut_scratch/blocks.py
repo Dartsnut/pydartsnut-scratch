@@ -512,11 +512,9 @@ def stop(engine, thread, block_id, block) -> bool:
         thread.frames.clear()
         thread.done = True
         return True
-    engine.threads = [
-        other
-        for other in engine.threads
-        if other is thread or other.target is not thread.target
-    ]
+    for other in engine.threads:
+        if other is not thread and other.target is thread.target:
+            other.done = True
     return False
 
 
