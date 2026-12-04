@@ -1077,9 +1077,10 @@ def test_sound_volume_and_effects_are_state(tmp_path, caplog):
     }
     engine = project_from_blocks(tmp_path, blocks)
     engine.green_flag()
-    engine.tick()
-    engine.tick()
     target = engine.project.sprites[0]
+    engine.tick()
+    assert engine.evaluate(target, "volume") == 40.0
+    engine.tick()
     assert engine.evaluate(target, "volume") == 100.0
     assert not any("no audio sink" in record.getMessage() for record in caplog.records)
 
@@ -1192,6 +1193,8 @@ def test_sound_effects_change_active_playback_and_reset(tmp_path):
     engine.green_flag()
     engine.step()
     engine.start_broadcast("mix")
+    engine.step()
+    assert sink.voices[0][3] == {"volume": 0.4, "pitch": 1.0, "pan": 0.0}
     engine.step()
     assert sink.voices[0] == (b"\x00\x80\x00\x7f", 8000, 1,
                                {"volume": 0.4, "pitch": 8.0, "pan": -1.0})
