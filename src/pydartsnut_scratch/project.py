@@ -10,7 +10,7 @@ from functools import cached_property
 from pathlib import Path
 
 from .audio import decode_wav
-from .costume import Costume, CostumeError, load_costume
+from .costume import Costume, CostumeError, asset_member, load_costume
 
 
 class ProjectError(Exception):
@@ -85,6 +85,7 @@ class Target:
     pen_last: tuple[float, float] | None = None
     is_clone: bool = False
     original: Target | None = None
+    authored_id: str | None = None
     _saved: tuple | None = None
 
     @property
@@ -203,18 +204,22 @@ def load(path: str | Path) -> Project:
         raise ProjectError(f"{path} is not a usable Scratch 3 project: {exc}") from exc
 
 
-def from_json(data: dict, assets: dict[str, bytes]) -> Project:
+def validate_extensions(data: dict) -> None:
     urls = data.get("extensionURLs", {})
     if not isinstance(urls, dict):
         raise ValueError("invalid extensionURLs: expected an object")
     if urls:
         raise ValueError("project loads custom extensions; external extensions are not allowed")
+
+
+def from_json(data: dict, assets: dict[str, bytes]) -> Project:
+    validate_extensions(data)
     raw_targets = data.get("targets") or []
     stage_json = next((entry for entry in raw_targets if entry.get("isStage")), None)
     if stage_json is None:
         raise ValueError("no stage target")
     stage = _target(stage_json, assets)
-    sprites = [_target(entry, assets) for entry in raw_targets if not entry.get("isStage")]
+    sprites = [_target(entry, assets, index) for index, entry in enumerate(raw_targets) if not entry.get("isStage")]
 
     order = stage_json.get("layerOrder")
     if isinstance(order, list) and order and all(isinstance(name, str) for name in order):
@@ -251,12 +256,10 @@ def _blocks(entries: dict) -> dict[str, dict]:
 
 
 def _load_sound(entry: dict, assets: dict[str, bytes]) -> Sound:
-    asset_id = entry.get("assetId")
-    data_format = entry.get("dataFormat")
-    key = entry.get("md5ext") or (f"{asset_id}.{data_format}" if asset_id and data_format else "")
+    key = asset_member(entry)
     # Scratch stores hash-named assets at the archive root. Never interpret a reference as a path.
     asset = None
-    if isinstance(key, str) and key.lower().endswith(".wav") and not any(c in key for c in "/\\:"):
+    if key.lower().endswith(".wav") and not any(c in key for c in "/\\:\0"):
         asset = assets.get(key)
     try:
         rate = float(entry.get("rate") or 0)
@@ -266,10 +269,13 @@ def _load_sound(entry: dict, assets: dict[str, bytes]) -> Sound:
     return Sound(str(entry.get("name") or "sound"), seconds, asset)
 
 
-def _target(entry: dict, assets: dict[str, bytes]) -> Target:
+def _target(entry: dict, assets: dict[str, bytes], index: int | None = None) -> Target:
     # Each costume is rasterised exactly once, at load; the centre is per entry,
     # so entries sharing an md5 are deliberately not shared.
-    costumes = [load_costume(costume, assets) for costume in entry.get("costumes") or []]
+    costumes = [load_costume(costume, assets, i) for i, costume in enumerate(entry.get("costumes") or [])]
+    authored_id = entry.get("dartsnutTargetId")
+    if not isinstance(authored_id, str):
+        authored_id = None if index is None else f"original:{index}"
     sounds = [
         _load_sound(sound, assets)
         for sound in entry.get("sounds") or []
@@ -281,6 +287,7 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     return Target(
         name=str(entry.get("name") or "target"),
         is_stage=bool(entry.get("isStage")),
+        authored_id=authored_id,
         **authored_properties(entry),
         current_costume=authored_costume(entry, len(costumes)),
         layer_order=int(entry.get("layerOrder") or 0),

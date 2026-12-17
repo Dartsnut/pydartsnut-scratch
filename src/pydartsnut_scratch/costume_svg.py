@@ -53,6 +53,7 @@ _INHERITED = (
 
 _NUMBER = re.compile(r"\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _TRANSFORM = re.compile(r"(translate|scale|rotate|matrix|skewX|skewY)\s*\(([^)]*)\)")
+_TRANSFORM_ARITY = {"translate": (1, 2), "scale": (1, 2), "rotate": (1, 3), "matrix": (6,), "skewX": (1,), "skewY": (1,)}
 _SAMPLING = skia.SamplingOptions(skia.FilterMode.kLinear, skia.MipmapMode.kLinear)
 
 _BLEND = {
@@ -95,6 +96,8 @@ def _matrix(value: str | None) -> skia.Matrix:
     result = skia.Matrix.I()
     for fn, args in _TRANSFORM.findall(value or ""):
         a = [float(v) for v in re.split(r"[\s,]+", args.strip()) if v]
+        if len(a) not in _TRANSFORM_ARITY[fn] or not all(map(math.isfinite, a)):
+            raise ValueError(f"invalid SVG transform {fn}({args})")
         if fn == "translate":
             step = skia.Matrix.Translate(a[0], a[1] if len(a) > 1 else 0.0)
         elif fn == "scale":

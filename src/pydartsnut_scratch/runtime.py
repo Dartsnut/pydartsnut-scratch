@@ -204,6 +204,12 @@ class Engine:
         self.timer_origin = 0.0
         self.answer = ""
         self.question = ""
+        self._reset_pen_style()
+        self._audio_factory = audio_factory
+        self._audio_sink: AudioSink | None = None
+        self._playing: list[Playback] = []
+
+    def _reset_pen_style(self) -> None:
         # Scratch's pen keeps one colour for the whole project, in HSV-ish terms.
         self.pen_hue = 66.66
         self.pen_saturation = 100.0
@@ -212,9 +218,6 @@ class Engine:
         self.pen_size = 1.0
         # Scratch 2's shade is a separate dial: 50 is the colour as set.
         self.pen_shade = 50.0
-        self._audio_factory = audio_factory
-        self._audio_sink: AudioSink | None = None
-        self._playing: list[Playback] = []
 
     # --- control ---------------------------------------------------------
 
@@ -233,6 +236,7 @@ class Engine:
             target.pen_down = False
             target.pen_last = None
         self.renderer.clear_pen()
+        self._reset_pen_style()
         self._frame = None
         self.threads.clear()
         self._hat_state.clear()

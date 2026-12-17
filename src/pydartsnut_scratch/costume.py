@@ -15,6 +15,14 @@ class CostumeError(Exception):
     """A costume that cannot be turned into pixels."""
 
 
+def asset_member(entry: dict) -> str:
+    member = entry.get("md5ext")
+    asset_id, data_format = entry.get("assetId"), entry.get("dataFormat")
+    if member in (None, "") and all(isinstance(part, str) and part for part in (asset_id, data_format)):
+        member = f"{asset_id}.{data_format}"
+    return member if isinstance(member, str) else ""
+
+
 @dataclass(frozen=True)
 class CostumeSpec:
     member: str
@@ -22,19 +30,24 @@ class CostumeSpec:
     resolution: float
     center_x: float | None
     center_y: float | None
+    authored_id: str | None = None
 
     @classmethod
-    def from_entry(cls, entry: dict) -> CostumeSpec:
-        member = str(entry.get("md5ext") or "")
+    def from_entry(cls, entry: dict, index: int | None = None) -> CostumeSpec:
+        member = asset_member(entry)
         if member in (".", "..") or any(c in member for c in "/\\:\0"):
             raise CostumeError(f"unsafe costume asset reference: {member!r}")
         x, y = entry.get("rotationCenterX"), entry.get("rotationCenterY")
+        authored_id = entry.get("dartsnutCostumeId")
+        if not isinstance(authored_id, str):
+            authored_id = None if index is None else f"original:{index}"
         return cls(
             member,
             str(entry.get("name") or member),
             float(entry.get("bitmapResolution") or 1.0) or 1.0,
             None if x is None else float(x),
             None if y is None else float(y),
+            authored_id,
         )
 
 
@@ -52,8 +65,8 @@ class Costume:
     members: dict[str, tuple[int, int] | None] = field(default_factory=dict, compare=False, repr=False)
 
 
-def load_costume(entry: dict, assets: dict[str, bytes]) -> Costume:
-    return decode_costume(CostumeSpec.from_entry(entry), assets.get)
+def load_costume(entry: dict, assets: dict[str, bytes], index: int | None = None) -> Costume:
+    return decode_costume(CostumeSpec.from_entry(entry, index), assets.get)
 
 
 def decode_costume(spec: CostumeSpec, read_asset: Callable[[str], bytes | None]) -> Costume:

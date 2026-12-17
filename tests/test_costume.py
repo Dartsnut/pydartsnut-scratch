@@ -36,6 +36,19 @@ def test_svg_without_viewbox_keeps_natural_size_transform_and_centre():
     assert tuple(pixels[3, 4]) == (0x33, 0x66, 0xCC, 255)
 
 
+def test_costume_resolves_the_standard_asset_id_without_rewriting(tmp_path):
+    project = tmp_path / "asset-id.sb3"
+    with zipfile.ZipFile(project, "w") as archive:
+        archive.writestr("project.json", json.dumps({"targets": [{
+            "isStage": True, "costumes": [{"assetId": "a", "dataFormat": "svg"}],
+        }]}))
+        archive.writestr("a.svg", FLAT_SVG)
+    original = project.read_bytes()
+    pixels = load(project).stage.costume.image.toarray()
+    assert tuple(pixels[3, 4]) == (0x33, 0x66, 0xCC, 255)
+    assert project.read_bytes() == original
+
+
 def test_svg_text_is_drawn(caplog):
     caplog.set_level(logging.WARNING)
     costume = load_costume({"name": "label", "md5ext": "b.svg"}, {"b.svg": TEXT_SVG})

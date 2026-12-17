@@ -68,7 +68,7 @@ _BUBBLE_MAX_CHARS = 18
 def sprite_bounds(sprite: Target) -> tuple[float, float, float, float] | None:
     """Axis-aligned stage-unit box of a sprite, with rotation folded in."""
     costume = sprite.costume
-    if costume is None or costume.empty:
+    if costume is None or costume.empty or sprite.size <= 0.0:
         return None
     scale = sprite.size / 100.0 / costume.resolution
     cx, cy = costume.center
@@ -169,6 +169,7 @@ class Renderer:
         self.project = project
         self.width, self.height = width, height
         self.surface = skia.Surface(width, height)
+        self._colour_surface: skia.Surface | None = None
         # Pen marks live between the backdrop and the sprites and outlast a tick.
         self.pen_surface = skia.Surface(width, height)
         self._paint = skia.Paint(AntiAlias=False)
@@ -199,17 +200,46 @@ class Renderer:
     def render_stage(self) -> skia.Image:
         """Paint the stage on the same lattice used for collision sensing."""
         self._mask_cache.clear()
-        canvas = self.surface.getCanvas()
+        self._draw_scene(self.surface.getCanvas())
+        return self.surface.makeImageSnapshot()
+
+    def _draw_scene(self, canvas: skia.Canvas, *, exclude: Target | None = None) -> None:
         canvas.clear(skia.ColorBLACK)
         self._draw_backdrop(canvas)
         canvas.drawImage(
             self.pen_surface.makeImageSnapshot(), 0.0, 0.0, self._sampling, self._pen_paint
         )
         for sprite in self.project.sprites:
+            if sprite is not exclude:
+                self._draw_sprite(canvas, sprite)
+        if exclude is None:
+            for sprite in self.project.sprites:
+                self._draw_bubble(canvas, sprite)
+
+    def touches_colour(self, sprite: Target, colour: tuple[int, int, int], ink: tuple[int, int, int] | None = None) -> bool:
+        mask = self.ink_mask(sprite)
+        if mask is None or not mask.any():
+            return False
+        if self._colour_surface is None:
+            self._colour_surface = skia.Surface(self.width, self.height)
+        surface = self._colour_surface
+        canvas = surface.getCanvas()
+
+        def matches(rgb: tuple[int, int, int]) -> np.ndarray:
+            pixels = surface.makeImageSnapshot().toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)
+            return (pixels[..., 3] > 0) & np.all(
+                np.abs(pixels[..., :3].astype(np.int16) - np.array(rgb, dtype=np.int16)) <= 8,
+                axis=-1,
+            )
+
+        if ink is not None:
+            canvas.clear(skia.ColorTRANSPARENT)
             self._draw_sprite(canvas, sprite)
-        for sprite in self.project.sprites:
-            self._draw_bubble(canvas, sprite)
-        return self.surface.makeImageSnapshot()
+            mask = mask & matches(ink)
+            if not mask.any():
+                return False
+        self._draw_scene(canvas, exclude=sprite)
+        return bool((mask & matches(colour)).any())
 
     def render(self) -> bytes:
         pixels = self.render_stage().toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)
@@ -306,7 +336,7 @@ class Renderer:
     def ink_mask(self, sprite: Target) -> np.ndarray | None:
         """Sample the sprite's alpha silhouette on the same grid as drawing."""
         costume = sprite.costume
-        if costume is None or costume.empty or not sprite.visible:
+        if costume is None or costume.empty or not sprite.visible or sprite.size <= 0.0:
             return None
         key = (
             id(costume), sprite.x, sprite.y, sprite.size, sprite.direction, sprite.rotation_style,

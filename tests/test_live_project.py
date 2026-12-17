@@ -3,6 +3,7 @@
 import json
 from zipfile import ZipFile
 
+import pytest
 import skia
 
 from pydartsnut_scratch.__main__ import _desktop_frames
@@ -11,10 +12,10 @@ from pydartsnut_scratch.project import load
 from pydartsnut_scratch.runtime import Engine
 
 
-def write_project(path, targets, assets=()):
+def write_project(path, targets, assets=(), **manifest):
     pending = path.with_suffix(".saving")
     with ZipFile(pending, "w") as archive:
-        archive.writestr("project.json", json.dumps({"targets": targets}))
+        archive.writestr("project.json", json.dumps({"targets": targets, **manifest}))
         for name, body in assets:
             archive.writestr(name, body)
     pending.replace(path)
@@ -100,6 +101,80 @@ def test_live_revision_changes_one_property_and_keeps_playback_running(tmp_path)
     assert (tuned.x, tuned.y, tuned.size, tuned.direction) == (-199, 0, 0, 0)
     assert load(path).sprites[0].x == -200
     assert engine.project.stage.variables["counter"][1] < frozen_count
+
+
+@pytest.mark.parametrize("invalid", [
+    {"extensionURLs": {"custom": "https://example.invalid/custom.js"}},
+    {"extensionURLs": []},
+    {},
+])
+def test_bad_live_revision_leaves_last_frame_and_accepts_repair(tmp_path, invalid):
+    stage = {"isStage": True}
+    sprite = {
+        "name": "Square", "x": -20, "costumes": [{"name": "Red", "md5ext": "square.svg"}],
+    }
+    path = tmp_path / "preview.sb3"
+    art = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>'
+    write_project(path, [stage, sprite], [("square.svg", art)])
+    engine = Engine(load(path))
+    preview = LiveProject(path)
+    original = bytes(engine.tick())
+    sprite["x"] = 20
+    revised = art.replace('fill="red"', 'fill="blue"')
+    bad = revised if invalid else revised.replace("<rect", '<rect transform="matrix(1)"')
+    write_project(path, [stage, sprite], [("square.svg", bad)], **invalid)
+    preview.refresh(engine)
+    assert bytes(engine.tick()) == original
+    write_project(path, [stage, sprite], [("square.svg", revised)])
+    preview.refresh(engine)
+    frame = engine.tick()
+    shift = (80 * 128 + 84) * 3
+    assert frame[shift:shift + 3] == b"\0\0\xff"
+
+
+def test_rename_keeps_the_running_sprite_and_its_named_appearance_scripts(tmp_path):
+    literal = lambda text: [1, [10, text]]
+    stage = {
+        "isStage": True, "costumes": [{"name": "Room", "md5ext": "room.svg"}],
+        "variables": {"hats": ["hats", 0]},
+        "blocks": {
+            "hat": block("event_whenbackdropswitchesto", "count", fields={"BACKDROP": [" room ", None]}, top=True),
+            "count": block("data_changevariableby", fields={"VARIABLE": ["hats", "hats"]}, inputs={"VALUE": literal("1")}),
+        },
+    }
+    sprite = {
+        "name": "Sprite", "x": -20, "costumes": [{"name": "A", "md5ext": "red.svg"}, {"name": "B", "md5ext": "blue.svg"}],
+        "blocks": {
+            "flag": block("event_whenflagclicked", "clone", top=True),
+            "clone": block("control_create_clone_of", inputs={"CLONE_OPTION": literal("_myself_")}),
+            "key": block("event_whenkeypressed", "switch", fields={"KEY_OPTION": ["a", None]}, top=True),
+            "switch": block("looks_switchcostumeto", "backdrop", inputs={"COSTUME": literal(" b ")}),
+            "backdrop": block("looks_switchbackdropto", inputs={"BACKDROP": literal("room")}),
+        },
+    }
+    svg = '<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8" fill="{}"/></svg>'
+    assets = [(f"{name}.svg", svg.format(colour)) for name, colour in (("red", "red"), ("blue", "blue"), ("room", "white"))]
+    path = tmp_path / "rename.sb3"
+    write_project(path, [stage, sprite], assets)
+    preview = LiveProject(path)
+    engine = Engine(load(path))
+    engine.green_flag()
+    engine.tick()
+    original, clone = engine.project.sprites
+    stage["costumes"][0].update(name="Garden", dartsnutCostumeId="original:0")
+    sprite["costumes"][0]["dartsnutCostumeId"] = "original:0"
+    sprite["costumes"][1].update(name="Blue new", dartsnutCostumeId="original:1")
+    sprite.update(name="Renamed", x=20, dartsnutTargetId="original:1")
+    write_project(path, [stage, {"name": "Sprite", "x": 400, "dartsnutTargetId": "new"}, sprite], assets)
+    preview.refresh(engine)
+    engine.tick()
+    assert (original.name, original.x, clone.name, clone.x) == ("Renamed", 20, "Renamed", -20)
+    assert engine.project.stage.variables["hats"][1] == 0
+    engine.inputs.buttons["btn_a"] = True
+    frame = engine.tick()
+    shift = (80 * 128 + 84) * 3
+    assert frame[shift:shift + 3] == b"\0\0\xff"
+    assert engine.project.stage.variables["hats"][1] >= 1
 
 
 def test_live_preview_does_not_read_another_workspaces_archive(tmp_path):

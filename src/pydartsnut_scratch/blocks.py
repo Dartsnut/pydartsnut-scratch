@@ -94,10 +94,13 @@ def sety(engine, thread, block_id, block) -> bool:
 
 
 def _sprite_position(engine, thread, block, name: str) -> tuple[float, float] | None:
-    """Where a `go to`/`glide to` target sits: a sprite by name, or the pointer."""
+    """Resolve a `go to`/`glide to` destination on the native stage."""
     wanted = values.to_string(_value(engine, thread, block, name, ""))
     if wanted in ("_mouse_", "mouse-pointer"):
         return engine.inputs.pointer
+    if wanted == "_random_":
+        width, height = engine.renderer.width, engine.renderer.height
+        return values.random_int(-(width // 2), (width - 1) // 2), values.random_int(1 - (height + 1) // 2, height // 2)
     for target in engine.project.targets():
         if target.name == wanted:
             return target.x, target.y
@@ -118,7 +121,8 @@ def glidesecstoxy(engine, thread, block_id, block) -> bool:
 
 
 def glideto(engine, thread, block_id, block) -> bool:
-    end = _sprite_position(engine, thread, block, "TO")
+    glide = thread.glide
+    end = (glide.end_x, glide.end_y) if glide is not None else _sprite_position(engine, thread, block, "TO")
     if end is None:
         return False
     seconds = max(_number(engine, thread, block, "SECS"), 0.0)
@@ -227,7 +231,7 @@ def set_costume(target, choice: object) -> None:
         wanted = choice.strip()
         folded = wanted.lower()
         for index, costume in enumerate(target.costumes):
-            if costume.name.lower() == folded:
+            if costume.name.strip().lower() == folded:
                 target.current_costume = index
                 return
         if folded == "next costume":
@@ -886,67 +890,15 @@ def _parse_colour(text: str) -> tuple[int, int, int] | None:
         return None
 
 
-def _near(pixel, colour, tolerance: int = 8) -> bool:
-    return all(abs(int(a) - b) <= tolerance for a, b in zip(pixel, colour))
-
-
-def _sprite_pixel_box(engine, sprite) -> tuple[int, int, int, int] | None:
-    """The sprite's bounds as a half-open pixel box on the rendered panel."""
-    bounds = sprite_bounds(sprite)
-    if bounds is None or not sprite.visible:
-        return None
-    renderer = engine.renderer
-    left, bottom, right, top = bounds
-    x0, y0 = renderer.stage_to_px(left, top)
-    x1, y1 = renderer.stage_to_px(right, bottom)
-    return (
-        max(int(x0), 0), max(int(y0), 0),
-        min(int(x1) + 1, renderer.width), min(int(y1) + 1, renderer.height),
-    )
-
-
 def touching_colour(engine, target, block) -> bool:
     colour = _parse_colour(values.to_string(_value(engine, target, block, "COLOR", "")))
-    frame = engine.last_frame()
-    box = _sprite_pixel_box(engine, target)
-    mask = engine.renderer.ink_mask(target)
-    if colour is None or frame is None or box is None or mask is None:
-        return False
-    width = engine.renderer.width
-    x0, y0, x1, y1 = box
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            if not mask[y, x]:
-                continue
-            offset = (y * width + x) * 3
-            if _near(frame[offset : offset + 3], colour):
-                return True
-    return False
+    return colour is not None and engine.renderer.touches_colour(target, colour)
 
 
 def colour_touching_colour(engine, target, block) -> bool:
-    want = _parse_colour(values.to_string(_value(engine, target, block, "COLOR", "")))
-    want2 = _parse_colour(values.to_string(_value(engine, target, block, "COLOR2", "")))
-    frame = engine.last_frame()
-    box = _sprite_pixel_box(engine, target)
-    if want is None or want2 is None or frame is None or box is None:
-        return False
-    width, height = engine.renderer.width, engine.renderer.height
-    x0, y0, x1, y1 = box
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            offset = (y * width + x) * 3
-            if not _near(frame[offset : offset + 3], want):
-                continue
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
-                    nx, ny = x + dx, y + dy
-                    if not (0 <= nx < width and 0 <= ny < height):
-                        continue
-                    other = (ny * width + nx) * 3
-                    if _near(frame[other : other + 3], want2):
-                        return True
-    return False
+    ink = _parse_colour(values.to_string(_value(engine, target, block, "COLOR", "")))
+    colour = _parse_colour(values.to_string(_value(engine, target, block, "COLOR2", "")))
+    return ink is not None and colour is not None and engine.renderer.touches_colour(target, colour, ink)
 
 
 def askandwait(engine, thread, block_id, block) -> bool:

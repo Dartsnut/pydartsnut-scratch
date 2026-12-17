@@ -13,6 +13,7 @@ import pytest
 import skia
 
 from pydartsnut_scratch import blocks, opcodes
+from pydartsnut_scratch.costume import Costume
 from pydartsnut_scratch.inputs import InputState
 from pydartsnut_scratch.project import Target, load
 from pydartsnut_scratch.renderer import PANEL_BYTES
@@ -1049,17 +1050,28 @@ def test_colour_sensing_samples_the_rendered_frame(tmp_path, size, point):
     engine.green_flag()
     sprite = engine.project.sprites[0]
     sprite.x, sprite.y = point
-    engine.tick()
-    from pydartsnut_scratch import blocks
+    marker = Target("Marker", x=sprite.x + 5, y=sprite.y - 5, costumes=[
+        Costume("red", _solid_image(skia.ColorRED), 1, (5, 5)),
+    ])
+    engine.project.sprites.insert(0, marker)
 
     def sample(opcode, **inputs):
         return blocks.REPORTERS[opcode](engine, sprite, {"inputs": inputs, "fields": {}})
 
     ball = [1, [9, "#3366cc"]]
-    assert sample("sensing_touchingcolor", COLOR=ball) is True
-    assert sample("sensing_touchingcolor", COLOR=[1, [9, "#ff0000"]]) is False
-    assert sample("sensing_coloristouchingcolor", COLOR=ball, COLOR2=ball) is True
-    assert sample("sensing_coloristouchingcolor", COLOR=ball, COLOR2=[1, [9, "#ff0000"]]) is False
+    red = [1, [9, "#ff0000"]]
+    assert sample("sensing_touchingcolor", COLOR=red) is True
+    assert sample("sensing_touchingcolor", COLOR=ball) is False
+    assert sample("sensing_coloristouchingcolor", COLOR=ball, COLOR2=red) is True
+    assert sample("sensing_coloristouchingcolor", COLOR=red, COLOR2=ball) is False
+    marker.x += 40
+    assert sample("sensing_touchingcolor", COLOR=red) is False
+
+
+def _solid_image(colour):
+    surface = skia.Surface(10, 10)
+    surface.getCanvas().clear(colour)
+    return surface.makeImageSnapshot()
 
 
 def test_ask_shows_the_question_without_blocking(tmp_path, caplog):
@@ -1097,6 +1109,40 @@ def test_pen_down_leaves_a_mark_the_backdrop_does_not_cover(tmp_path):
     frame = engine.tick()
     assert any(frame[(79 * 128 + 64) * 3:(79 * 128 + 128) * 3]), "the line reached the edge"
     assert frame[(78 * 128 + 89) * 3:(78 * 128 + 90) * 3] == bytes(3)
+
+
+@pytest.mark.parametrize("opcode", ["motion_goto", "motion_glideto"])
+def test_random_motion_lands_inside_the_native_widget(tmp_path, opcode):
+    engine = project_from_blocks(tmp_path, {
+        "flag": HAT | {"next": "random"},
+        "random": block(opcode, inputs={"TO": [1, [10, "_random_"]], "SECS": [1, [4, "0.1"]]}),
+    }, size=(64, 32))
+    sprite = engine.project.sprites[0]
+    sprite.x, sprite.y = 200, -200
+    sprite.save_state()
+    engine.green_flag()
+    for _ in range(10):
+        engine.tick()
+    assert -32 <= sprite.x <= 31
+    assert -15 <= sprite.y <= 16
+
+
+def test_green_flag_resets_pen_style_and_pixels(tmp_path):
+    engine = project_from_blocks(tmp_path, {
+        "flag": HAT | {"next": "dot"},
+        "dot": block("pen_penDown", next="wait"),
+        "wait": block("control_wait", next="up", inputs={"DURATION": [1, [4, "0.05"]]}),
+        "up": block("pen_penUp", next="style"),
+        "style": block("pen_setPenSizeTo", next="ink", inputs={"SIZE": [1, [4, "10"]]}),
+        "ink": block("pen_setPenColorToColor", inputs={"COLOR": [1, [9, "#ff0000"]]}),
+    }, size=(64, 32))
+    engine.green_flag()
+    first = engine.tick()
+    assert any(first[2::3]) and not any(first[0::3]), "the first mark is blue"
+    for _ in range(5):
+        engine.tick()
+    engine.green_flag()
+    assert engine.tick() == first, "the next run draws the same mark with the default ink and size"
 
 
 def test_pen_colour_follows_hue_and_shade(tmp_path):
@@ -1797,6 +1843,14 @@ def test_a_dart_on_a_sprite_is_a_click(tmp_path):
     engine.inputs.poll()
     engine.tick()
     assert hits() == 1, "a dart on the sprite"
+
+    engine.inputs.poll()
+    engine.tick()
+    engine.project.sprites[0].size = 0
+    engine.inputs.device.hits = [(0, 64, 80)]
+    engine.inputs.poll()
+    engine.tick()
+    assert hits() == 1, "an invisible zero-size sprite does not receive a dart click"
 
 
 def test_a_dart_lands_where_the_pixel_it_hit_is_drawn(tmp_path):

@@ -24,6 +24,7 @@ BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="128" height="160">
     <rect width="128" height="160" fill="#26384a"/>
     <rect x="32" y="64" width="1" height="1" fill="#00ff00"/>
     <rect x="95" y="95" width="1" height="1" fill="#ffff00"/>
+    <rect x="52" y="80" width="1" height="1" fill="#ff0000"/>
 </svg>"""
 SPRITE = """<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
     <rect width="8" height="8" fill="white"/>
@@ -57,7 +58,7 @@ def launch(tmp_path):
              "start": block("motion_setx", next="pause", inputs={"X": [1, [12, "dart_x", "cfg"]]}),
              "pause": block("control_wait", next="sense", inputs={"DURATION": [1, [4, "0.2"]]}),
              "sense": block("control_if", inputs={"CONDITION": [2, "touches"], "SUBSTACK": [2, "move"]}),
-             "touches": block("sensing_touchingcolor", inputs={"COLOR": [1, [9, "#ffffff"]]}),
+             "touches": block("sensing_touchingcolor", inputs={"COLOR": [1, [9, "#ff0000"]]}),
              "move": block("motion_setx", inputs={"X": [1, [4, "12"]]}),
              "key": block("event_whenkeypressed", topLevel=True, next="hide",
                           fields={"KEY_OPTION": ["space", None]}),
@@ -157,7 +158,7 @@ def test_widget_draws_native_pixels_and_moves_sprite_when_touching_colour(launch
                 if tuple(last[middle_y, markers[1]]) == WHITE:
                     break
             assert tuple(last[middle_y, markers[1]]) == WHITE
-            assert tuple(last[middle_y, markers[0]]) == (38, 56, 74)
+            assert tuple(last[middle_y, markers[0]]) == (255, 0, 0)
         finally:
             stderr = quit_engine(process)
         assert process.returncode == 0, stderr
