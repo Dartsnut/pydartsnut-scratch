@@ -239,13 +239,14 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     current = int(entry.get("currentCostume") or 0)
     if costumes:
         current = min(max(current, 0), len(costumes) - 1)
+    direction, size = entry.get("direction"), entry.get("size")
     return Target(
         name=str(entry.get("name") or "target"),
         is_stage=bool(entry.get("isStage")),
         x=float(entry.get("x") or 0),
         y=float(entry.get("y") or 0),
-        direction=float(entry.get("direction") or 90),
-        size=float(entry.get("size") or 100),
+        direction=float(90 if direction is None else direction),
+        size=float(100 if size is None else size),
         visible=bool(entry.get("visible", True)),
         rotation_style=str(entry.get("rotationStyle") or "all around"),
         current_costume=current,

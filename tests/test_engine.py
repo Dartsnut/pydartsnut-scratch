@@ -63,6 +63,7 @@ def project_from_blocks(
     variables: dict | None = None,
     stage_lists: dict | None = None,
     *,
+    size=(128, 160),
     sounds: list[dict] | None = None,
     sound_assets: dict[str, bytes] | None = None,
     audio_sink=None,
@@ -105,7 +106,7 @@ def project_from_blocks(
             archive.writestr("ball.svg", BALL_SVG)
         for filename, data in (sound_assets or {}).items():
             archive.writestr(filename, data)
-    return Engine(load(path), InputState(), audio_factory=audio_sink)
+    return Engine(load(path), InputState(), width=size[0], height=size[1], audio_factory=audio_sink)
 
 
 def test_frames_are_panel_sized_and_animate():
@@ -126,6 +127,54 @@ def test_panel_frame_preserves_rgb_on_either_surface_format(tmp_path, color_type
     )
     pixel = (surface.width() * (surface.height() // 2) + surface.width() // 2) * 3
     assert engine.tick()[pixel:pixel + 3] == bytes.fromhex("3366cc")
+
+
+def test_native_frame_clips_art_without_fitting_or_changing_authored_coordinates(tmp_path):
+    path = tmp_path / "native.sb3"
+    image = skia.Surface(64, 64)
+    image.getCanvas().clear(skia.Color(220, 65, 80))
+    costume = {
+        "md5ext": "tile.png", "bitmapResolution": 2,
+        "rotationCenterX": 16, "rotationCenterY": 24,
+    }
+    manifest = {"targets": [
+        {"isStage": True, "costumes": [{"md5ext": "backdrop.svg"}]},
+        {"name": "Tile", "x": -16, "y": -28, "costumes": [costume]},
+        {"name": "Turned", "x": 30, "y": 20, "direction": 0, "costumes": [costume]},
+        {"name": "Offstage", "x": 200, "y": 30, "costumes": [costume]},
+        {"name": "ZeroSize", "x": 12, "y": -17, "size": 0, "costumes": [costume]},
+    ]}
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.json", json.dumps(manifest))
+        archive.writestr("tile.png", bytes(image.makeImageSnapshot().encodeToData()))
+        archive.writestr("backdrop.svg", """<svg xmlns="http://www.w3.org/2000/svg" width="160" height="180">
+          <rect width="160" height="180" fill="#14283c"/>
+          <rect x="16" y="10" width="1" height="1" fill="#00ff00"/>
+          <rect x="143" y="169" width="1" height="1" fill="#ffff00"/>
+        </svg>""")
+    original = path.read_bytes()
+    project = load(path)
+    engine = Engine(project)
+    engine.green_flag()
+
+    expected = bytearray(bytes.fromhex("14283c") * (128 * 160))
+    expected[:3] = bytes.fromhex("00ff00")
+    expected[-3:] = bytes.fromhex("ffff00")
+    for left, top in ((40, 96), (82, 36)):
+        for y in range(top, top + 32):
+            start = (y * 128 + left) * 3
+            expected[start:start + 32 * 3] = bytes.fromhex("dc4150") * 32
+
+    for _ in range(2):
+        actual = engine.tick()
+        assert len(actual) == len(expected)
+        for offset in range(0, len(actual), 3):
+            assert actual[offset:offset + 3] == expected[offset:offset + 3], (
+                f"pixel {(offset // 3 % 128, offset // 3 // 128)}"
+            )
+    offstage = project.sprites[2]
+    assert (offstage.x, offstage.y) == (200, 30)
+    assert path.read_bytes() == original
 
 
 def test_backdrop_paint_does_not_inherit_the_last_sprites_effects():
@@ -167,7 +216,7 @@ def test_green_flag_resets_sprite_position():
     engine = make_engine()
     sprite = engine.project.sprites[0]
     engine.green_flag()
-    for _ in range(20):
+    for _ in range(5):
         engine.tick()
     assert sprite.x > 0
 
@@ -197,9 +246,9 @@ def test_edge_touching_turns_the_sprite_around():
     engine = make_engine()
     sprite = engine.project.sprites[0]
     engine.green_flag()
-    for _ in range(80):
+    for _ in range(9):
         engine.tick()
-    assert sprite.direction == -90  # bounced off the right edge and came back
+    assert (sprite.x, sprite.direction) == (36, -90)
 
 
 def test_repeat_runs_its_body_once_per_tick(tmp_path):
@@ -405,19 +454,20 @@ def test_say_for_secs_clears_its_balloon_when_the_wait_ends(tmp_path):
     assert sprite.bubble == "", "the balloon must be cleared when the wait ends"
 
 
-def test_if_on_edge_bounce_turns_back_and_stays_inside(tmp_path):
+@pytest.mark.parametrize("size, landing", [((128, 160), (54, 70)), ((64, 32), (22, 6))])
+def test_if_on_edge_bounce_turns_back_and_stays_inside(tmp_path, size, landing):
     blocks = {
         "hat": HAT | {"next": "bounce"},
         "bounce": block("motion_ifonedgebounce", parent="hat"),
     }
-    engine = project_from_blocks(tmp_path, blocks, costume=True)
+    engine = project_from_blocks(tmp_path, blocks, costume=True, size=size)
     sprite = engine.project.sprites[0]
     engine.green_flag()  # restores the snapshot, so move the sprite afterwards
     sprite.direction = 90.0
-    sprite.x = 240.0  # half of the 20-unit costume already hangs past the edge
+    sprite.x, sprite.y = 63, 79
     engine.tick()
     assert sprite.direction == -90.0
-    assert sprite.x <= 230.0
+    assert (sprite.x, sprite.y) == pytest.approx(landing)
 
 
 def test_if_on_edge_bounce_leaves_a_sprite_away_from_the_edge_alone(tmp_path):
@@ -441,7 +491,7 @@ def test_glide_lands_where_it_says_and_resumes_afterwards(tmp_path):
             "motion_glidesecstoxy",
             next="mark",
             parent="hat",
-            inputs={"SECS": [1, [4, "0.5"]], "X": [1, [4, "100"]], "Y": [1, [4, "40"]]},
+            inputs={"SECS": [1, [4, "0.5"]], "X": [1, [4, "200"]], "Y": [1, [4, "40"]]},
         ),
         "mark": block("data_setvariableto", parent="glide",
                       inputs={"VALUE": [1, [10, "done"]]},
@@ -452,10 +502,10 @@ def test_glide_lands_where_it_says_and_resumes_afterwards(tmp_path):
     engine.green_flag()
     engine.tick()
     engine.tick()
-    assert 0.0 < sprite.x < 100.0, "a glide moves part of the way, not all at once"
+    assert 0.0 < sprite.x < 200.0, "a glide moves part of the way, not all at once"
     for _ in range(40):
         engine.tick()
-    assert (sprite.x, sprite.y) == (100.0, 40.0)
+    assert (sprite.x, sprite.y) == (200.0, 40.0)
     assert engine.project.stage.variables["score"][1] == "done", "the thread resumed after the glide"
 
 
@@ -985,12 +1035,13 @@ def test_distance_and_sensing_of_read_the_other_target(tmp_path):
     assert of("size", "Tester") == 100.0
 
 
-def test_colour_sensing_samples_the_rendered_frame(tmp_path):
-    engine = project_from_blocks(tmp_path, {}, costume=True)
+@pytest.mark.parametrize("size, point", [((128, 160), (48, -68)), ((64, 32), (20, -8))])
+def test_colour_sensing_samples_the_rendered_frame(tmp_path, size, point):
+    engine = project_from_blocks(tmp_path, {}, costume=True, size=size)
     engine.green_flag()
-    engine.tick()
-    engine.tick()
     sprite = engine.project.sprites[0]
+    sprite.x, sprite.y = point
+    engine.tick()
     from pydartsnut_scratch import blocks
 
     def sample(opcode, **inputs):
@@ -1026,21 +1077,18 @@ def test_ask_shows_the_question_without_blocking(tmp_path, caplog):
 def test_pen_down_leaves_a_mark_the_backdrop_does_not_cover(tmp_path):
     blocks = {
         "hat": HAT | {"next": "down"},
-        "down": block("pen_penDown", next="go", parent="hat"),
-        "go": block("motion_setx", parent="down", inputs={"X": [1, [4, "100"]]}),
+        "down": block("pen_penDown", next="wait", parent="hat"),
+        "wait": block("control_wait", next="go", inputs={"DURATION": [1, [4, "0.03"]]}),
+        "go": block("motion_setx", parent="wait", inputs={"X": [1, [4, "100"]]}),
     }
     engine = project_from_blocks(tmp_path, blocks)
     engine.green_flag()
     engine.tick()
     engine.tick()
     engine.tick()
-    frame = engine.renderer.render()
-    painted = [(i // 3) for i in range(0, len(frame), 3) if frame[i] or frame[i + 1] or frame[i + 2]]
-    assert painted, "the pen left ink"
-
-    engine.renderer.clear_pen()
-    engine.renderer.render()
-    assert engine.renderer.pen_surface.makeImageSnapshot().toarray().sum() == 0
+    frame = engine.tick()
+    assert any(frame[(79 * 128 + 64) * 3:(79 * 128 + 128) * 3]), "the line reached the edge"
+    assert frame[(78 * 128 + 89) * 3:(78 * 128 + 90) * 3] == bytes(3)
 
 
 def test_pen_colour_follows_hue_and_shade(tmp_path):
@@ -1053,13 +1101,31 @@ def test_pen_colour_follows_hue_and_shade(tmp_path):
     assert engine.pen_colour() == (0, 0, 0), "shade 0 is black"
 
 
-def test_stamp_marks_the_pen_layer(tmp_path):
-    blocks = {"hat": HAT | {"next": "stamp"},
-              "stamp": block("pen_stamp", parent="hat")}
-    engine = project_from_blocks(tmp_path, blocks, costume=True)
+def test_stamp_and_dot_use_native_coordinates(tmp_path):
+    blocks = {
+        "hat": HAT | {"next": "stamp"},
+        "stamp": block("pen_stamp", next="move", parent="hat"),
+        "move": block("motion_setx", next="size", inputs={"X": [1, [4, "14"]]}),
+        "size": block("pen_setPenSizeTo", next="dot", inputs={"SIZE": [1, [4, "4"]]}),
+        "dot": block("pen_penDown"),
+    }
+    engine = project_from_blocks(tmp_path, blocks, costume=True, size=(64, 32))
     engine.green_flag()
+    sprite = engine.project.sprites[0]
+    sprite.x, sprite.y = -10, -5
     engine.tick()
-    assert engine.renderer.pen_surface.makeImageSnapshot().toarray().sum() > 0
+    # Hide the moving sprite to reveal only its old stamp and its new pen dot.
+    sprite.visible = False
+    frame = engine.tick()
+
+    def pixel(x, y):
+        offset = (y * 64 + x) * 3
+        return frame[offset:offset + 3]
+
+    assert pixel(12, 11) == pixel(31, 30) == bytes.fromhex("3366cc")
+    assert pixel(32, 30) == bytes(3)
+    assert pixel(46, 21) != bytes(3)
+    assert pixel(49, 21) == bytes(3)
 
 
 def test_sound_volume_and_effects_are_state(tmp_path, caplog):
@@ -1382,13 +1448,17 @@ def test_touching_follows_the_silhouette_not_the_bounding_box(tmp_path):
     assert impl.touching(engine, first, block) is True
 
 
-def test_the_same_silhouette_rule_answers_at_480x360(tmp_path):
-    engine = two_dot_sprites(tmp_path, -20, 20)
-    first, second = engine.project.sprites
-    high = engine.renderer.ink_mask(first, unit=1.0)
-    assert high.shape == (360, 480), "the reference lattice is the 480x360 stage"
-    assert high.any()
-    assert engine.renderer.masks_overlap(first, second, unit=1.0) is False
+def test_contact_in_the_hidden_footer_is_still_on_the_game_stage(tmp_path):
+    game = two_dot_sprites(tmp_path, 72, 79)
+    widget = Engine(load(tmp_path / "dots.sb3"), width=128, height=128)
+    query = {"inputs": {"TOUCHINGOBJECTMENU": [1, [11, "B", None]]}}
+    for engine in (game, widget):
+        for sprite in engine.project.sprites:
+            sprite.y = -105  # their corner ink lies on row 153 of the game
+    assert blocks.touching(game, game.project.sprites[0], query)
+    assert not blocks.touching(widget, widget.project.sprites[0], query)
+    game.project.sprites[1].x += 1
+    assert not blocks.touching(game, game.project.sprites[0], query)
 
 
 def test_when_touching_object_hat_needs_a_rising_edge(tmp_path):
@@ -1637,7 +1707,7 @@ def test_a_dart_lands_as_the_pointer(tmp_path):
     from pydartsnut_scratch.inputs import HardwareInputs
 
     class Device:
-        hits = [(0, 64, 48)]
+        hits = [(0, 64, 64)]
 
         def get_buttons(self):
             return {}
@@ -1650,7 +1720,7 @@ def test_a_dart_lands_as_the_pointer(tmp_path):
     inputs.poll()
     x, y = inputs.pointer
     assert inputs.mouse_down is True
-    assert (x, y) == (0.0, 0.0), "the middle of the panel is the middle of the stage"
+    assert (x, y) == (0.0, 16.0), "the board centre is 16 pixels above the stage centre"
     inputs.poll()
     assert inputs.mouse_down is False, "an impact is one tick, not a held button"
     assert inputs.pointer == (x, y), "the pointer stays where the dart landed"
@@ -1704,7 +1774,7 @@ def test_a_dart_on_a_sprite_is_a_click(tmp_path):
         },
     }
     engine = project_from_blocks(tmp_path, blocks, costume=True, variables={"hits": ["hits", 0]})
-    # The sprite is 20x20 at the origin: panel (64, 48) is on it, (44, 73) is not.
+    # The sprite is 20x20 at the origin: panel (64, 80) is on it, (44, 73) is not.
     engine.green_flag()  # inputs are inert until a run begins
     engine.inputs = HardwareInputs(Device([(0, 44, 73)]))
     engine.inputs.poll()
@@ -1715,7 +1785,7 @@ def test_a_dart_on_a_sprite_is_a_click(tmp_path):
     # A press is an edge: the board is empty for a tick between two darts.
     engine.inputs.poll()
     engine.tick()
-    engine.inputs.device.hits = [(0, 64, 48)]
+    engine.inputs.device.hits = [(0, 64, 80)]
     engine.inputs.poll()
     engine.tick()
     assert hits() == 1, "a dart on the sprite"
@@ -1729,7 +1799,6 @@ def test_a_dart_lands_where_the_pixel_it_hit_is_drawn(tmp_path):
     would slide every aim down the screen.
     """
     from pydartsnut_scratch.inputs import HardwareInputs
-    from pydartsnut_scratch.renderer import panel_to_stage
 
     class Device:
         hits = []
@@ -1741,12 +1810,12 @@ def test_a_dart_lands_where_the_pixel_it_hit_is_drawn(tmp_path):
             hits, self.hits = self.hits, []
             return hits
 
-    for px, py in ((44, 73), (44, 58), (0, 0), (127, 127)):
+    for (px, py), expected in (((44, 73), (-20, 7)), ((0, 0), (-64, 80)), ((127, 127), (63, -47))):
         device = Device()
         device.hits = [(0, px, py)]
         inputs = HardwareInputs(device)
         inputs.poll()
-        assert inputs.pointer == panel_to_stage(px, py), f"dart at {(px, py)}"
+        assert inputs.pointer == expected, f"dart at {(px, py)}"
 
 
 def _input_hats_engine(tmp_path):

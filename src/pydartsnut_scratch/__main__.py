@@ -9,7 +9,6 @@ import random
 import sys
 import time
 from contextlib import ExitStack
-from functools import partial
 
 from ._shm import attach_host_segment
 from .control import ControlFile
@@ -112,17 +111,12 @@ def _desktop_frames(engine, inputs, data_store):
 
 
 def _game_frames(engine, inputs):
-    from .game import STAGE_BYTES, paint_controls, route_dart
-
     frame = bytearray(PANEL_BYTES)
-    paint_controls(frame)
-    stage = memoryview(frame)[:STAGE_BYTES]
-    route = partial(route_dart, engine)
     engine.green_flag()
 
     def next_frame():
-        inputs.poll(route_dart=route)
-        stage[:] = memoryview(engine.tick())[:STAGE_BYTES]
+        inputs.poll()
+        frame[:] = engine.tick()
         return frame
 
     return next_frame
@@ -200,7 +194,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--shm", default="pdishm", help="PDI shared memory segment created by the app")
     parser.add_argument(
         "--widget-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
-        help="run without game input and fit the stage into an RGB widget rectangle",
+        help="auto-start a native-size stage in the host's RGB widget segment without game input",
     )
     parser.add_argument("--params", help="host widget parameters (ignored by Scratch)")
     parser.add_argument(
@@ -208,7 +202,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         default=os.environ.get("DARTSNUT_DATA_STORE", "."),
         help="data store directory holding control.json",
     )
-    parser.add_argument("--game", action="store_true", help="start immediately with native game controls")
+    parser.add_argument("--game", action="store_true", help="auto-start a game without desktop control commands")
     parser.add_argument("--seed", type=int, default=None, help="seed for 'pick random'")
     return parser.parse_args(argv)
 

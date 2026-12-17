@@ -1,8 +1,8 @@
 # pydartsnut-scratch
 
 A Scratch 3 interpreter shared by the Dartsnut desktop app and firmware. It
-runs `.sb3` projects at 30 ticks per second and renders a 128×96 stage at the
-top of the 128×160 panel. Unsupported opcodes are logged once and skipped.
+runs `.sb3` projects at 30 ticks per second on a native-size stage.
+Unsupported opcodes are logged once and skipped.
 
 ## Install
 
@@ -61,8 +61,8 @@ waits for atomically written `<data-store>/control.json` commands:
 
 Only a sequence greater than the last applied sequence is used; an absent or
 unreadable file is ignored. The full 128×160 panel is published as RGB888
-(61,440 bytes) through `update_frame_buffer`; the 128×96 Scratch stage is at
-the top and the remaining rows are black. The engine runs at 30 frames/s.
+(61,440 bytes) through `update_frame_buffer`. The stage occupies the whole
+128×160 frame; desktop flag and stop controls are outside the stage.
 
 ### Native game mode
 
@@ -73,15 +73,16 @@ python -m pydartsnut_scratch --sb3 <absolute project path> --shm <PDI name> --ga
 ```
 
 `--game` starts the project immediately and does not read `control.json`. The
-stage occupies panel rows 0..95. Dart hits in rows 96..127 address the native
-controls: the left half is green flag and the right half is stop. Hits in rows
-128..159 are ignored. The six physical buttons map to Scratch `up arrow`,
+stage is 128×160, including the physically hidden lower-right 64×32 region.
+All 128 rows of the physical main board accept gameplay hits. Panel `(64, 64)`
+lands at stage `(0, 16)`; there is no control band. The hardware SDK still
+reserves `(0, 0)` as a no-hit sentinel. The six physical buttons map to Scratch `up arrow`,
 `down arrow`, `left arrow`, `right arrow`, `a`, and `b`; Scratch `space` is an
 alias for `a`. The frame remains the full 128×160 RGB888 panel.
 
 ### Widget mode
 
-The desktop host can render the stage into its own RGB widget with:
+The host can run Scratch in its RGB widget segment with:
 
 ```sh
 python -m pydartsnut_scratch --sb3 <absolute project path> --shm <widget name> \
@@ -91,9 +92,9 @@ python -m pydartsnut_scratch --sb3 <absolute project path> --shm <widget name> \
 The host must create the shared-memory segment first. Its layout is one control
 byte followed by `width × height × 3` RGB888 bytes. The engine starts the
 project immediately, waits for the host to set the control byte to `1`, writes
-one frame, then clears it to `0`; it does not read hardware input. The stage is
-fit with nearest-neighbour scaling and centered in the widget; unused pixels
-are black. `--params` is accepted for host compatibility and ignored.
+one frame, then clears it to `0`; it does not read hardware input. The stage
+has the requested dimensions, without scaling or letterboxing. `--params`
+is accepted for host compatibility and ignored.
 
 ## What runs
 
@@ -109,8 +110,8 @@ the most recent landing position. The six panel buttons map to the arrows,
 
 ## Limits
 
-- The stage and silhouette collisions use the panel’s 128×96 pixel lattice.
-  Thin artwork and grazing collisions can differ from Scratch's 480×360 stage.
+- The origin is at the stage centre, y increases up, and one stage unit equals
+  one pixel. Artwork outside the selected stage is clipped, not scaled to fit.
 - Some graphic effects are approximations. SVG text uses installed fonts, and
   SVG styles and grouped image/text compositing have limited support.
 - Game and desktop preview play embedded PCM WAV sounds through the engine's

@@ -13,13 +13,7 @@ import re
 
 from . import values
 from .inputs import key_pressed
-from .renderer import (
-    STAGE_UNITS_X,
-    STAGE_UNITS_Y,
-    point_in_sprite,
-    sprite_bounds,
-    touching_edge,
-)
+from .renderer import point_in_sprite, sprite_bounds
 
 # --- input helpers -----------------------------------------------------------
 
@@ -192,19 +186,23 @@ def ifonedgebounce(engine, thread, block_id, block) -> bool:
     without it a sprite pushed past the boundary oscillates in place.
     """
     target = thread.target
-    if not touching_edge(target):
+    bounds = sprite_bounds(target)
+    if bounds is None:
         return False
-    left, bottom, right, top = sprite_bounds(target) or (0, 0, 0, 0)
-    hit_side = left < -STAGE_UNITS_X or right > STAGE_UNITS_X
-    hit_vertical = bottom < -STAGE_UNITS_Y or top > STAGE_UNITS_Y
-    if left < -STAGE_UNITS_X:
-        target.x += -STAGE_UNITS_X - left
-    elif right > STAGE_UNITS_X:
-        target.x -= right - STAGE_UNITS_X
-    if bottom < -STAGE_UNITS_Y:
-        target.y += -STAGE_UNITS_Y - bottom
-    elif top > STAGE_UNITS_Y:
-        target.y -= top - STAGE_UNITS_Y
+    left, bottom, right, top = bounds
+    half_width, half_height = engine.renderer.width / 2, engine.renderer.height / 2
+    hit_side = left < -half_width or right > half_width
+    hit_vertical = bottom < -half_height or top > half_height
+    if not (hit_side or hit_vertical):
+        return False
+    if left < -half_width:
+        target.x += -half_width - left
+    elif right > half_width:
+        target.x -= right - half_width
+    if bottom < -half_height:
+        target.y += -half_height - bottom
+    elif top > half_height:
+        target.y -= top - half_height
     direction = target.direction
     if hit_side:
         direction = -direction
@@ -587,7 +585,7 @@ def sensing_keypressed(engine, target, block) -> bool:
 def touching(engine, target, block) -> bool:
     wanted = values.to_string(engine.input_value(target, block, "TOUCHINGOBJECTMENU", "")).strip()
     if wanted == "_edge_":
-        return touching_edge(target)
+        return engine.renderer.touching_edge(target)
     if wanted.lower() in ("_mouse_", "mouse-pointer"):
         # A dart impact is the panel's pointer: it lands, and stays there.
         pointer = engine.inputs.pointer
@@ -897,12 +895,14 @@ def _sprite_pixel_box(engine, sprite) -> tuple[int, int, int, int] | None:
     bounds = sprite_bounds(sprite)
     if bounds is None or not sprite.visible:
         return None
-    from .renderer import stage_to_px
-
+    renderer = engine.renderer
     left, bottom, right, top = bounds
-    x0, y0 = stage_to_px(left, top)
-    x1, y1 = stage_to_px(right, bottom)
-    return (max(int(x0), 0), max(int(y0), 0), min(int(x1) + 1, 128), min(int(y1) + 1, 96))
+    x0, y0 = renderer.stage_to_px(left, top)
+    x1, y1 = renderer.stage_to_px(right, bottom)
+    return (
+        max(int(x0), 0), max(int(y0), 0),
+        min(int(x1) + 1, renderer.width), min(int(y1) + 1, renderer.height),
+    )
 
 
 def touching_colour(engine, target, block) -> bool:
@@ -912,7 +912,7 @@ def touching_colour(engine, target, block) -> bool:
     mask = engine.renderer.ink_mask(target)
     if colour is None or frame is None or box is None or mask is None:
         return False
-    width = 128
+    width = engine.renderer.width
     x0, y0, x1, y1 = box
     for y in range(y0, y1):
         for x in range(x0, x1):
@@ -931,8 +931,7 @@ def colour_touching_colour(engine, target, block) -> bool:
     box = _sprite_pixel_box(engine, target)
     if want is None or want2 is None or frame is None or box is None:
         return False
-    width = 128
-    height = 96
+    width, height = engine.renderer.width, engine.renderer.height
     x0, y0, x1, y1 = box
     for y in range(y0, y1):
         for x in range(x0, x1):

@@ -13,7 +13,7 @@ from . import blocks as impl
 from .audio import AudioSink
 from .inputs import BUTTON_KEYS, InputState, resolve_key
 from .project import Project, Sound, Target
-from .renderer import Renderer, point_in_sprite
+from .renderer import STAGE_HEIGHT, STAGE_WIDTH, Renderer, point_in_sprite
 from .values import to_string
 
 # Hats are dispatched by name in this module rather than by a table of handlers,
@@ -179,11 +179,13 @@ class Engine:
         project: Project,
         inputs: InputState | None = None,
         *,
+        width: int = STAGE_WIDTH,
+        height: int = STAGE_HEIGHT,
         audio_factory: Callable[[], AudioSink | None] | None = None,
     ) -> None:
         self.project = project
         self.inputs = inputs if inputs is not None else InputState()
-        self.renderer = Renderer(project)
+        self.renderer = Renderer(project, width=width, height=height)
         self.time = 0.0
         self.stopped = False
         # Inputs are inert until the first green flag: nothing has been run yet.

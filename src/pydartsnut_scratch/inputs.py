@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .renderer import panel_to_stage
+from .renderer import STAGE_HEIGHT, STAGE_WIDTH
 
 BUTTON_KEYS = {
     "btn_up": "up arrow",
@@ -48,27 +47,14 @@ class HardwareInputs(InputState):
         super().__init__()
         self.device = device
 
-    def poll(self, *, route_dart: Callable[[int, int], bool] | None = None) -> None:
+    def poll(self) -> None:
         self.buttons = {name: bool(value) for name, value in self.device.get_buttons().items()}
         hits = self.device.get_dart_hits()
-        if route_dart is None:
-            hit = hits[-1] if hits else None
-        else:
-            hit = None
-            self._discard_dart_hits = False
-            # Route every impact, then expose the last stage hit as usual.
-            for candidate in hits:
-                discarded_before = getattr(self, "_discard_dart_hits", False)
-                accepted = route_dart(candidate[1], candidate[2])
-                if getattr(self, "_discard_dart_hits", False) and not discarded_before:
-                    hit = None
-                if accepted:
-                    hit = candidate
-        self.mouse_down = bool(hit)
-        if hit is not None:
-            _, px, py = hit
-            # The SDK reports physical pixels in the panel's top 128x128.
-            self.pointer = panel_to_stage(px, py)
+        self.mouse_down = bool(hits)
+        if hits:
+            _, px, py = hits[-1]
+            # The SDK reports physical pixels in the game's top 128x128.
+            self.pointer = (px - STAGE_WIDTH / 2, STAGE_HEIGHT / 2 - py)
 
     def dart_landed(self, was_down: bool) -> bool:
         # The SDK consumes new impacts on every poll, even on adjacent ticks.

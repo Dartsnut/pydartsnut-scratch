@@ -18,15 +18,13 @@ import pytest
 
 
 WHITE = (255, 255, 255)
-BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
-    <rect width="480" height="360" fill="#26384a"/>
-    <rect width="480" height="24" fill="#00ff00"/>
-    <rect y="336" width="480" height="24" fill="#ffff00"/>
-    <rect width="24" height="360" fill="#ff0000"/>
-    <rect x="456" width="24" height="360" fill="#0000ff"/>
+BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="128" height="160">
+    <rect width="128" height="160" fill="#26384a"/>
+    <rect x="32" y="64" width="1" height="1" fill="#00ff00"/>
+    <rect x="95" y="95" width="1" height="1" fill="#ffff00"/>
 </svg>"""
-SPRITE = """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-    <rect width="64" height="64" fill="white"/>
+SPRITE = """<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+    <rect width="8" height="8" fill="white"/>
 </svg>"""
 
 
@@ -47,18 +45,18 @@ def launch(tmp_path):
 
     project = tmp_path / "edges.sb3"
     targets = [
-        {"isStage": True, "name": "Stage", "variables": {"cfg": ["dart_x", -96]},
+        {"isStage": True, "name": "Stage", "variables": {"cfg": ["dart_x", -12]},
          "costumes": [{"name": "edges", "md5ext": "edges.svg"}]},
-        {"name": "Marker", "x": -96, "y": 0,
+        {"name": "Marker", "x": -12, "y": 0,
          "costumes": [{"name": "marker", "md5ext": "marker.svg",
-                       "rotationCenterX": 32, "rotationCenterY": 32}],
+                       "rotationCenterX": 4, "rotationCenterY": 4}],
          "blocks": {
              "flag": block("event_whenflagclicked", topLevel=True, next="start"),
              "start": block("motion_setx", next="pause", inputs={"X": [1, [12, "dart_x", "cfg"]]}),
              "pause": block("control_wait", next="sense", inputs={"DURATION": [1, [4, "0.2"]]}),
              "sense": block("control_if", inputs={"CONDITION": [2, "touches"], "SUBSTACK": [2, "move"]}),
              "touches": block("sensing_touchingcolor", inputs={"COLOR": [1, [9, "#ffffff"]]}),
-             "move": block("motion_setx", inputs={"X": [1, [4, "96"]]}),
+             "move": block("motion_setx", inputs={"X": [1, [4, "12"]]}),
              "key": block("event_whenkeypressed", topLevel=True, next="hide",
                           fields={"KEY_OPTION": ["space", None]}),
              "dart": block("event_whenbroadcastreceived", topLevel=True, next="hide",
@@ -83,14 +81,13 @@ def launch(tmp_path):
         "        super().__init__(name, *args, **kwargs)\n"
         "shared_memory.SharedMemory = SharedMemory\n"
     )
-    src = Path(__file__).resolve().parents[1] / "src"
 
     def start(display, input_name, *args):
         display.buf[0] = 1
         return subprocess.Popen(
             [sys.executable, "-m", "pydartsnut_scratch", "--sb3", str(project),
              "--shm", display.name, "--data-store", str(tmp_path), *map(str, args)],
-            env=dict(os.environ, PYTHONPATH=os.pathsep.join((str(tmp_path), str(src))),
+            env=dict(os.environ, PYTHONPATH=str(tmp_path),
                      TEST_INPUT_SHM=input_name, DARTSNUT_CONTROLLER_MODE="off"),
             stderr=subprocess.PIPE, text=True,
         )
@@ -122,11 +119,12 @@ def quit_engine(process, sig=signal.SIGTERM):
         raise
 
 
-@pytest.mark.parametrize("size,bounds,markers", [
-    ((64, 32), (11, 0, 53, 32), (23, 40)),
-    ((128, 128), (0, 16, 128, 112), (38, 89)),
+@pytest.mark.parametrize("size,guide,markers", [
+    ((64, 32), ((0, 0), (63, 31)), (20, 44)),
+    ((128, 64), ((32, 16), (95, 47)), (52, 76)),
+    ((128, 128), ((32, 48), (95, 79)), (52, 76)),
 ])
-def test_widget_fits_stage_and_moves_sprite_when_touching_colour(launch, size, bounds, markers):
+def test_widget_draws_native_pixels_and_moves_sprite_when_touching_colour(launch, size, guide, markers):
     width, height = size
     used = width * height * 3 + 1
     with segment(used) as display:
@@ -141,16 +139,15 @@ def test_widget_fits_stage_and_moves_sprite_when_touching_colour(launch, size, b
             assert display.buf[0] == 2
             assert bytes(display.buf[1:used]) == first.tobytes()
             display.buf[0] = 1
-            left, top, right, bottom = bounds
-            middle_x, middle_y = (left + right) // 2, (top + bottom) // 2
-            assert not any(part.any() for part in (
-                first[:top], first[bottom:], first[:, :left], first[:, right:],
-            ))
-            assert tuple(first[middle_y, left]) == (255, 0, 0)
-            assert tuple(first[middle_y, right - 1]) == (0, 0, 255)
-            assert tuple(first[top, middle_x]) == (0, 255, 0)
-            assert tuple(first[bottom - 1, middle_x]) == (255, 255, 0)
-            assert tuple(first[middle_y, markers[0]]) == WHITE
+            middle_y = height // 2
+            (gx, gy), (yx, yy) = guide
+            assert tuple(first[gy, gx]) == (0, 255, 0)
+            assert tuple(first[yy, yx]) == (255, 255, 0)
+            assert tuple(first[0, width - 1]) == (38, 56, 74)
+            left = markers[0] - 4
+            assert (first[middle_y - 4:middle_y + 4, left:left + 8] == WHITE).all()
+            assert tuple(first[middle_y, left - 1]) == (38, 56, 74)
+            assert tuple(first[middle_y, left + 8]) == (38, 56, 74)
             for _ in range(12):
                 last = read_frame(process, display, *size)
                 if tuple(last[middle_y, markers[1]]) == WHITE:
@@ -172,15 +169,15 @@ def test_widget_ignores_hardware_and_host_values(launch):
                          "--params", '{"dart_x": 0}')
         try:
             first = read_frame(process, display, 64, 32, ack=False)
-            assert tuple(first[16, 23]) == WHITE
+            assert tuple(first[16, 20]) == WHITE
             assert tuple(first[16, 32]) == (38, 56, 74)
             inputs.buf[0] = 1  # Button A
             inputs.buf[1:5] = (13162).to_bytes(2, "little") + (16152).to_bytes(2, "little")
             display.buf[0] = 1
             for _ in range(12):
                 frame = read_frame(process, display, 64, 32)
-                assert WHITE in (tuple(frame[16, 23]), tuple(frame[16, 40]))
-            assert tuple(frame[16, 40]) == WHITE
+                assert WHITE in (tuple(frame[16, 20]), tuple(frame[16, 44]))
+            assert tuple(frame[16, 44]) == WHITE
         finally:
             quit_engine(process)
 
@@ -202,9 +199,9 @@ def test_default_desktop_frame_retains_full_panel_and_manual_start(launch):
         try:
             for _ in range(9):
                 frame = read_frame(process, display, 128, 160)
-                assert tuple(frame[48, 38]) == WHITE
-                assert tuple(frame[95, 64]) == (255, 255, 0)
-                assert not frame[96:].any()
+                assert tuple(frame[80, 52]) == WHITE
+                assert tuple(frame[80, 76]) == (38, 56, 74)
+                assert tuple(frame[159, 127]) == (38, 56, 74)
         finally:
             stderr = quit_engine(process, signal.SIGINT)
         assert process.returncode == 0, stderr

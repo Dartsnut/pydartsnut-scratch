@@ -5,12 +5,8 @@ from __future__ import annotations
 import signal
 import time
 
-import numpy as np
-import skia
-
 from ._shm import attach_host_segment
 from .project import Project
-from .renderer import STAGE_HEIGHT, STAGE_WIDTH
 from .runtime import TICK, Engine
 
 
@@ -39,21 +35,9 @@ def run(project: Project, name: str, width: int, height: int) -> int:
 
 
 def _animate(project: Project, buffer: memoryview, width: int, height: int) -> None:
-    engine = Engine(project)
+    engine = Engine(project, width=width, height=height)
     engine.green_flag()
-
-    draw_width = min(width, max(1, height * STAGE_WIDTH // STAGE_HEIGHT))
-    draw_height = min(height, max(1, width * STAGE_HEIGHT // STAGE_WIDTH))
-    x, y = (width - draw_width) // 2, (height - draw_height) // 2
-    scaled = None
-    if (draw_width, draw_height) != (STAGE_WIDTH, STAGE_HEIGHT):
-        scaled = skia.Surface(draw_width, draw_height)
-        canvas = scaled.getCanvas()
-        destination = skia.Rect.MakeWH(draw_width, draw_height)
-        sampling = skia.SamplingOptions(skia.FilterMode.kNearest)
-
-    frame = np.ndarray((height, width, 3), dtype=np.uint8, buffer=buffer, offset=1)
-    stage = frame[y:y + draw_height, x:x + draw_width]
+    end = 1 + width * height * 3
     running = True
 
     def stop(*_):
@@ -62,27 +46,17 @@ def _animate(project: Project, buffer: memoryview, width: int, height: int) -> N
 
     previous = signal.signal(signal.SIGTERM, stop)
     try:
-        first_frame = True
+        previous_frame = None
         while running:
             started = time.perf_counter()
             if buffer[0] == 1:
-                engine.step()
-                if first_frame or not engine.stopped:
-                    image = engine.renderer.render_stage()
-                    color_type = skia.ColorType.kRGBA_8888_ColorType
-                    pixels = image.toarray(colorType=color_type)[..., :3]
-                    engine.remember_frame(pixels.tobytes())
-                    if scaled is not None:
-                        canvas.drawImageRect(image, destination, sampling)
-                        pixels = scaled.makeImageSnapshot().toarray(colorType=color_type)[..., :3]
-                    if first_frame and (draw_width, draw_height) != (width, height):
-                        frame.fill(0)
-                    stage[:] = pixels
-                    first_frame = False
+                frame = engine.tick()
+                if frame is not previous_frame:
+                    buffer[1:end] = frame
+                    previous_frame = frame
                 buffer[0] = 0  # Publish only after all pixel writes have completed.
             delay = TICK - (time.perf_counter() - started)
             if delay > 0:
                 time.sleep(delay)
     finally:
         signal.signal(signal.SIGTERM, previous)
-        del stage, frame

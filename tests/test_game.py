@@ -13,11 +13,8 @@ from contextlib import ExitStack, contextmanager
 from multiprocessing import shared_memory
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
 TRACER = Path(__file__).parent / "fixtures" / "tracer.sb3"
 FRAME_BYTES = 128 * 160 * 3
-STAGE_BYTES = 128 * 96 * 3
-PLAY_BYTES = 128 * 128 * 3
 
 # Give each subprocess its own PDO segment and allow exactly one tick per
 # request. The CLI and SDK still read/write the real shared-memory buffers.
@@ -58,7 +55,7 @@ def launch(project: Path, store: Path, *flags: str):
         process = resources.enter_context(subprocess.Popen(
             [sys.executable, "-c", STEPPED_CLI, inputs.name, "--sb3", str(project),
              "--shm", display.name, "--data-store", str(store), "--seed", "1", *flags],
-            env=dict(os.environ, PYTHONPATH=str(ROOT / "src"), DARTSNUT_CONTROLLER_MODE="off"),
+            env=dict(os.environ, DARTSNUT_CONTROLLER_MODE="off"),
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         ))
 
@@ -94,25 +91,18 @@ def pixel(frame: bytes, x: int, y: int) -> bytes:
     return frame[start:start + 3]
 
 
-def test_game_autostarts_stops_and_restarts_from_full_width_controls(tmp_path):
+def test_game_autostarts_and_preserves_the_full_logical_stage(tmp_path):
     (tmp_path / "control.json").write_text('{"seq":1,"action":"stop"}')
-    with launch(TRACER, tmp_path, "--game") as (frame, inputs):
+    with launch(TRACER, tmp_path, "--game") as (frame, _):
         first = frame()
         moving = frame()
-        assert first[:STAGE_BYTES] != moving[:STAGE_BYTES]
+        assert first != moving
         assert len(first) == FRAME_BYTES
-        assert pixel(first, 30, 108) == bytes((76, 191, 75))
-        assert pixel(first, 96, 111) == bytes((207, 66, 56))
-        assert first[PLAY_BYTES:] == bytes(FRAME_BYTES - PLAY_BYTES)
-
-        land(inputs, 0, 64, 96)
-        assert frame() == frame() == moving
-
-        land(inputs, 1, 0, 127)
-        assert frame() == first
-        assert frame() == moving
-        land(inputs, 2, 127, 127)
-        assert frame() == moving
+        # The formerly reserved control rows and the physically hidden footer
+        # pixels still contain the authored backdrop, not controls or padding.
+        assert pixel(first, 30, 120) == pixel(first, 96, 120) == pixel(first, 0, 120)
+        assert pixel(first, 0, 120) != bytes(3)
+        assert pixel(first, 100, 150) == bytes.fromhex("3f7a3f")
 
     with launch(TRACER, tmp_path, "--game") as (frame, _):
         assert frame() == first
@@ -125,15 +115,18 @@ def test_desktop_still_waits_for_control_file(tmp_path):
         assert frame() == idle
         (tmp_path / "control.json").write_text('{"seq":1,"action":"greenflag"}')
         frame()  # control may have been sampled before the next GPIO poll blocked
-        assert frame()[:STAGE_BYTES] != idle[:STAGE_BYTES]
-        assert frame()[STAGE_BYTES:] == bytes(FRAME_BYTES - STAGE_BYTES)
+        assert frame() != idle
+        (tmp_path / "control.json").write_text('{"seq":2,"action":"stop"}')
+        frame()
+        stopped = frame()
+        assert frame() == stopped
 
 
 def input_project(path: Path) -> Path:
     targets = [{
         "isStage": True,
         "name": "Stage",
-        "variables": {"dx": ["dart_x", 120], "dy": ["dart_y", 60], "di": ["dart_index", 200]},
+        "variables": {"dx": ["dart_x", 47], "dy": ["dart_y", 20], "di": ["dart_index", 40]},
         "broadcasts": {"dart": "dart"},
     }]
     costumes = {}
@@ -160,7 +153,7 @@ def input_project(path: Path) -> Path:
         })
 
     show = ("looks_show", {})
-    sprite("click", "#0000ff", ("event_whenthisspriteclicked", {}), ("looks_hide", {}), visible=True)
+    sprite("click", "#0000ff", ("event_whenthisspriteclicked", {}), ("looks_hide", {}), y=16, visible=True)
     sprite(
         "pointer", "#ff0000", ("event_whenstageclicked", {}),
         ("motion_gotoxy", {"inputs": {"X": [2, "mx"], "Y": [2, "my"]}}), show,
@@ -172,11 +165,26 @@ def input_project(path: Path) -> Path:
     )
     sprite(
         "b", "#00ff00", ("event_whenkeypressed", {"fields": {"KEY_OPTION": ["b", None]}}),
-        ("motion_setx", {"inputs": {"X": [2, "mx"]}}), show, y=-80,
+        ("motion_setx", {"inputs": {"X": [2, "mx"]}}), show, y=-70,
     )
-    sprite(
-        "x", "#ffff00", ("event_whenkeypressed", {"fields": {"KEY_OPTION": ["x", None]}}), show, x=-180, y=-80,
-    )
+    sprite("space", "#ffff00", ("event_whenkeypressed", {"fields": {"KEY_OPTION": ["space", None]}}),
+           show, x=40, y=-65)
+    for key, x, colour in (
+        ("up", -46, "#01aab0"), ("right", -18, "#c010bb"),
+        ("left", 10, "#b0dd10"), ("down", 38, "#de8010"),
+    ):
+        sprite(key, colour, ("event_whenkeypressed", {"fields": {"KEY_OPTION": [f"{key} arrow", None]}}),
+               show, x=x, y=68)
+    sprite("pulse", "#ff00ff", ("event_whenflagclicked", {}),
+           ("control_forever", {"inputs": {"SUBSTACK": [2, "if"]}}), x=-45, y=-65)
+    targets[-1]["blocks"].update({
+        "if": {"opcode": "control_if_else", "inputs": {
+            "CONDITION": [2, "down"], "SUBSTACK": [2, "show"], "SUBSTACK2": [2, "hide"],
+        }},
+        "down": {"opcode": "sensing_mousedown"},
+        "show": {"opcode": "looks_show"},
+        "hide": {"opcode": "looks_hide"},
+    })
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("project.json", json.dumps({"targets": targets}))
         for name, data in costumes.items():
@@ -187,34 +195,26 @@ def input_project(path: Path) -> Path:
 def test_game_routes_native_dart_and_button_inputs(tmp_path):
     with launch(input_project(tmp_path / "input.sb3"), tmp_path, "--game") as (frame, inputs):
         black, red, blue, white, green = b"\0\0\0", b"\xff\0\0", b"\0\0\xff", b"\xff" * 3, b"\0\xff\0"
-        assert pixel(frame(), 64, 48) == blue
-
-        land(inputs, 3, 64, 48)
+        assert pixel(frame(), 64, 64) == blue
+        land(inputs, 3, 64, 64)
         clicked = frame()
-        assert pixel(clicked, 64, 48) == red  # stage click moved to the landing
-        assert pixel(clicked, 102, 32) == white  # dart hat read the original x/y/index variables
+        assert pixel(clicked, 64, 64) == red  # stage click moved to the landing
+        assert pixel(clicked, 111, 60) == white  # the dart broadcast also fired
+        assert pixel(clicked, 19, 145) == bytes.fromhex("ff00ff")
+        assert pixel(frame(), 19, 145) == black  # mouse down lasted one poll
 
-        land(inputs, 4, 92, 95)
-        moved = frame()
-        assert pixel(moved, 64, 48) == black  # the first dart had also clicked and hidden the blue sprite
-        assert pixel(moved, 92, 95) == red
+        # The SDK reserves (0, 0) as a no-hit sentinel.
+        for slot, x, y in ((4, 92, 95), (5, 8, 96), (6, 0, 127), (7, 127, 0), (8, 127, 127)):
+            land(inputs, slot, x, y)
+            moved = frame()
+            assert pixel(moved, x, y) == red
+            assert pixel(moved, 64, 64) == black  # click hid blue; later hits did not reset it
 
-        land(inputs, 5, 64, 127)
-        assert frame() == moved
-        land(inputs, 6, 63, 96)
-        restarted = frame()
-        assert pixel(restarted, 64, 48) == blue
-        assert pixel(restarted, 92, 95) == pixel(restarted, 102, 32) == black  # no click or dart hat on flag hit
-
-        inputs[0] = 2  # SDK bit for the physical B button
+        inputs[0] = 0b00111111  # SDK bits for the six physical gameplay buttons
         frame()  # GPIO debounce starts when the SDK first reads the new level
         time.sleep(0.04)
         pressed = frame()
-        assert pixel(pressed, 92, 69) == green  # B sees the last stage pointer, not either control hit
-        assert pixel(pressed, 16, 69) == black  # B is not the legacy "x" key
-
-        land(inputs, 7, 0, 96)  # flag must work even when it isn't the last hit
-        land(inputs, 8, 48, 56)  # the other hit in this tick still reaches the stage
-        both = frame()
-        assert pixel(both, 92, 69) == black  # the flag reset the B marker
-        assert pixel(both, 48, 56) == red
+        assert pixel(pressed, 127, 150) == green  # B reads the retained native pointer
+        assert pixel(pressed, 104, 145) == bytes.fromhex("ffff00")  # Space aliases A
+        for x, colour in ((18, "01aab0"), (46, "c010bb"), (74, "b0dd10"), (102, "de8010")):
+            assert pixel(pressed, x, 12) == bytes.fromhex(colour)
