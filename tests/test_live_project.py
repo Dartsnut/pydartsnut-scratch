@@ -3,6 +3,8 @@
 import json
 from zipfile import ZipFile
 
+import skia
+
 from pydartsnut_scratch.__main__ import _desktop_frames
 from pydartsnut_scratch.live_project import LiveProject
 from pydartsnut_scratch.project import load
@@ -167,3 +169,145 @@ def test_stopped_preview_repaints_without_removed_clones(tmp_path):
     square.rotation_style = "left-right"
     engine.green_flag()
     assert (square.direction, square.rotation_style) == (0, "don't rotate")
+
+
+def test_replay_artwork_edits_without_switching_costumes_or_restarting(tmp_path):
+    def square(colour, size=8):
+        return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}"><rect width="{size}" height="{size}" fill="{colour}"/></svg>'
+
+    def literal(value):
+        return [1, [10, value]]
+
+    def appearance(name, member, x, y):
+        return {"name": name, "md5ext": member, "rotationCenterX": x, "rotationCenterY": y}
+
+    stage = {
+        "isStage": True, "name": "Stage",
+        "costumes": [appearance("Room", "room.svg", 0, 0)],
+        "variables": {"count": ["count", 0], "hats": ["hats", 0]},
+        "blocks": {
+            "hat": block("event_whenbackdropswitchesto", "hat_count", fields={"BACKDROP": ["Room", None]}, top=True),
+            "hat_count": block("data_changevariableby", fields={"VARIABLE": ["hats", "hats"]}, inputs={"VALUE": literal("1")}),
+        },
+    }
+    spinner = {
+        "name": "Spinner", "x": -24, "costumes": [
+            appearance("A", "a.svg", 4, 4), appearance("B", "b.svg", 4, 4),
+        ],
+        "blocks": {
+            "flag": block("event_whenflagclicked", "clone", top=True),
+            "clone": block("control_create_clone_of", "loop", inputs={"CLONE_OPTION": literal("_myself_")}),
+            "loop": block("control_forever", inputs={"SUBSTACK": [2, "count"]}),
+            "count": block("data_changevariableby", fields={"VARIABLE": ["count", "count"]}, inputs={"VALUE": literal("1")}),
+            "clone_flag": block("control_start_as_clone", "old_x", top=True),
+            "old_x": block("motion_setx", "dress", inputs={"X": literal("0")}),
+            "dress": block("looks_switchcostumeto", "old_stamp", inputs={"COSTUME": literal("B")}),
+            "old_stamp": block("pen_stamp", "right"),
+            "right": block("motion_setx", inputs={"X": literal("24")}),
+            "switch": block("event_whenkeypressed", "next", top=True, fields={"KEY_OPTION": ["a", None]}),
+            "next": block("looks_nextcostume"),
+            "stamp": block("event_whenkeypressed", "up", top=True, fields={"KEY_OPTION": ["b", None]}),
+            "up": block("motion_changeyby", "ink", inputs={"DY": literal("20")}),
+            "ink": block("pen_stamp", "down"),
+            "down": block("motion_changeyby", inputs={"DY": literal("-20")}),
+        },
+    }
+    path = tmp_path / "live.sb3"
+    assets = {"a.svg": square("red"), "b.svg": square("blue"), "room.svg": square("white")}
+    write_project(path, [stage, spinner], assets.items())
+    engine = Engine(load(path))
+    frame = _desktop_frames(engine, None, tmp_path, LiveProject(path))
+
+    def control(seq, action):
+        (tmp_path / "control.json").write_text(json.dumps({"seq": seq, "action": action}))
+        return frame()
+
+    def pixel(pixels, x, y=0):
+        i = ((80 - y) * 128 + 64 + x) * 3
+        return tuple(pixels[i:i + 3])
+
+    def scene(pixels):
+        return [pixel(pixels, x) for x in (-24, 0, 24)]
+
+    red, blue, green = (255, 0, 0), (0, 0, 255), (0, 128, 0)
+    black, white, yellow = (0, 0, 0), (255, 255, 255), (255, 255, 0)
+    assert scene(control(1, "greenflag")) == [red, blue, blue]
+
+    # Revisions can retain the original archive member name. Edits and history
+    # still change only the instances actually wearing the costume.
+    for colour, rgb in (("green", green), ("blue", blue), ("green", green)):
+        assets["b.svg"] = square(colour)
+        count = engine.project.stage.variables["count"][1]
+        write_project(path, [stage, spinner], assets.items())
+        assert scene(frame()) == [red, blue, rgb]
+        assert engine.project.stage.variables["count"][1] == count + 1
+
+    engine.inputs.buttons["btn_b"] = True
+    assert pixel(frame(), 24, 20) == green
+    engine.inputs.buttons["btn_a"] = True
+    assert scene(frame()) == [green, blue, red]
+
+    stopped = control(2, "stop")
+    assert scene(stopped) == [green, blue, black]
+    assert pixel(stopped, 5, -5) == white  # backdrop outside the old stamp
+    spinner["currentCostume"] = 1  # author selects a different starting appearance
+    assets["b.svg"] = square("yellow")
+    assets["room.svg"] = square("green")
+    write_project(path, [stage, spinner], assets.items())
+    count = engine.project.stage.variables["count"][1]
+    repainted = frame()
+    assert scene(repainted) == [yellow, blue, black]
+    assert pixel(repainted, 5, -5) == green
+    assert pixel(repainted, 24, 20) == green  # the previous stamp is not recoloured
+    assert engine.project.stage.variables["count"][1] == count
+    assert engine.project.stage.variables["hats"][1] == 0
+
+    # No archive change at the flag. Clone stamps the latest authored
+    # artwork again at the origin; neither of the old side stamps survives.
+    restarted = control(3, "greenflag")
+    assert scene(restarted) == [yellow, yellow, yellow]
+    assert pixel(restarted, 24, 20) == black
+    assert pixel(restarted, -24, 20) == black
+    assert engine.project.stage.variables["count"][1] < count
+
+
+def test_stopped_widget_rejects_a_partial_artwork_revision_then_repaints(tmp_path):
+    def png(colour):
+        image = skia.Surface(4, 4)
+        image.getCanvas().clear(colour)
+        return bytes(image.makeImageSnapshot().encodeToData())
+
+    stage = {"name": "Stage", "isStage": True, "costumes": [{"name": "Room", "md5ext": "room.png"}]}
+    marker = {"name": "Marker", "x": 8, "costumes": [
+        {"name": "Red", "md5ext": "red.png"}, {"name": "Blue", "md5ext": "blue.png"},
+    ]}
+    assets = {"room.png": png(skia.ColorWHITE), "red.png": png(skia.ColorRED), "blue.png": png(skia.ColorBLUE)}
+    path = tmp_path / "widget.sb3"
+    write_project(path, [stage, marker], assets.items())
+    engine = Engine(load(path), width=64, height=32)
+    frame = _desktop_frames(engine, None, tmp_path, LiveProject(path), auto_start=True)
+
+    def center(pixels, x):
+        i = (16 * 64 + 32 + x) * 3
+        return tuple(pixels[i:i + 3])
+
+    (tmp_path / "control.json").write_text(json.dumps({"seq": 1, "action": "stop"}))
+    original = frame()
+    assert center(original, 0) == (255, 255, 255)
+    assert center(original, 8) == (255, 0, 0)
+
+    marker["costumes"].reverse()  # retain the running red appearance
+    marker["currentCostume"] = 0  # start in blue on the next flag
+    assets["room.png"] = png(skia.ColorGREEN)
+    assets["red.png"] = b"invalid"
+    write_project(path, [stage, marker], assets.items())
+    assert frame() == original  # do not paint the valid backdrop of a bad revision
+
+    assets["red.png"] = png(skia.ColorYELLOW)
+    write_project(path, [stage, marker], assets.items())
+    updated = frame()
+    assert center(updated, 0) == (0, 255, 0)
+    assert center(updated, 8) == (255, 255, 0)
+
+    (tmp_path / "control.json").write_text(json.dumps({"seq": 2, "action": "greenflag"}))
+    assert center(frame(), 8) == (0, 0, 255)
