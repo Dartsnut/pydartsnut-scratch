@@ -14,7 +14,7 @@ class WidgetError(RuntimeError):
     """The host widget segment cannot be used for this launch."""
 
 
-def run(project: Project, name: str, width: int, height: int) -> int:
+def run(project: Project, name: str, width: int, height: int, *, configure=None) -> int:
     if width <= 0 or height <= 0:
         raise WidgetError("widget dimensions must be positive")
     expected = 1 + width * height * 3
@@ -26,7 +26,7 @@ def run(project: Project, name: str, width: int, height: int) -> int:
         # A platform can expose backing-page padding beyond the host's RGB payload.
         if segment.size < expected:
             raise WidgetError(f"shared memory {name!r} is {segment.size} bytes; widget needs {expected}")
-        _animate(project, segment.buf, width, height)
+        _animate(project, segment.buf, width, height, configure)
     except KeyboardInterrupt:
         pass
     finally:
@@ -34,9 +34,13 @@ def run(project: Project, name: str, width: int, height: int) -> int:
     return 0
 
 
-def _animate(project: Project, buffer: memoryview, width: int, height: int) -> None:
+def _animate(project: Project, buffer: memoryview, width: int, height: int, configure) -> None:
     engine = Engine(project, width=width, height=height)
-    engine.green_flag()
+    if configure is None:
+        engine.green_flag()
+        next_frame = engine.tick
+    else:
+        next_frame = configure(engine)
     end = 1 + width * height * 3
     running = True
 
@@ -50,7 +54,7 @@ def _animate(project: Project, buffer: memoryview, width: int, height: int) -> N
         while running:
             started = time.perf_counter()
             if buffer[0] == 1:
-                frame = engine.tick()
+                frame = next_frame()
                 if frame is not previous_frame:
                     buffer[1:end] = frame
                     previous_frame = frame

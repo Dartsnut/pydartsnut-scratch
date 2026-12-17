@@ -34,11 +34,23 @@ def main(argv: list[str] | None = None) -> int:
     if seed is not None:
         random.seed(seed)
 
-    if args.widget_size is not None:
+    widget_size = args.desktop_widget_size or args.widget_size
+    if widget_size is not None:
         from .widget import WidgetError, run
 
+        configure = None
+        if args.desktop_widget_size is not None:
+            from .live_project import LiveProject
+
+            if tuple(widget_size) not in ((128, 128), (128, 64), (64, 32)):
+                return _fail("unsupported desktop widget size")
+            live = LiveProject(args.sb3)
+
+            def configure(engine):
+                return _desktop_frames(engine, None, args.data_store, live, auto_start=True)
+
         try:
-            return run(project, args.shm, *args.widget_size)
+            return run(project, args.shm, *widget_size, configure=configure)
         except WidgetError as exc:
             return _fail(str(exc))
 
@@ -81,9 +93,11 @@ def _run(project, device, args) -> int:
                 from .live_project import LiveProject
 
                 next_frame = _desktop_frames(engine, inputs, args.data_store, LiveProject(args.sb3))
+            frame = bytearray(PANEL_BYTES)  # The SDK requires a bytearray.
             deadline = time.perf_counter()
             while device.running:
-                device.update_frame_buffer(next_frame())
+                frame[:] = next_frame()
+                device.update_frame_buffer(frame)
                 deadline += TICK
                 delay = deadline - time.perf_counter()
                 if delay > 0:
@@ -95,34 +109,35 @@ def _run(project, device, args) -> int:
     return 0
 
 
-def _desktop_frames(engine, inputs, data_store, live):
+def _desktop_frames(engine, inputs, data_store, live, *, auto_start=False):
     control = ControlFile(os.path.join(data_store, "control.json"))
-    frame = bytearray(PANEL_BYTES)  # The SDK requires a bytearray.
 
     def next_frame():
+        nonlocal auto_start
         # Consume the latest authored state before a flag can restore it.
         actions = control.poll()
         live.refresh(engine)
+        if auto_start and not actions:
+            engine.green_flag()
+        auto_start = False
         for action in actions:
             if action == "greenflag":
                 engine.green_flag()
             else:
                 engine.stop()
-        inputs.poll()
-        frame[:] = engine.tick()
-        return frame
+        if inputs is not None:
+            inputs.poll()
+        return engine.tick()
 
     return next_frame
 
 
 def _game_frames(engine, inputs):
-    frame = bytearray(PANEL_BYTES)
     engine.green_flag()
 
     def next_frame():
         inputs.poll()
-        frame[:] = engine.tick()
-        return frame
+        return engine.tick()
 
     return next_frame
 
@@ -197,17 +212,22 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         help="report the project's blocks this engine does not run, then exit",
     )
     parser.add_argument("--shm", default="pdishm", help="PDI shared memory segment created by the app")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--widget-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
         help="auto-start a native-size stage in the host's RGB widget segment without game input",
     )
+    mode.add_argument(
+        "--desktop-widget-size", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
+        help="preview a native display-only widget with desktop editing and playback controls",
+    )
+    mode.add_argument("--game", action="store_true", help="auto-start a game without desktop control commands")
     parser.add_argument("--params", help="host widget parameters (ignored by Scratch)")
     parser.add_argument(
         "--data-store",
         default=os.environ.get("DARTSNUT_DATA_STORE", "."),
         help="data store directory holding control.json",
     )
-    parser.add_argument("--game", action="store_true", help="auto-start a game without desktop control commands")
     parser.add_argument("--seed", type=int, default=None, help="seed for 'pick random'")
     return parser.parse_args(argv)
 

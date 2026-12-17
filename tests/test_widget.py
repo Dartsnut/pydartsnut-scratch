@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import pydartsnut_scratch
+
 
 WHITE = (255, 255, 255)
 BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="128" height="160">
@@ -87,7 +89,8 @@ def launch(tmp_path):
         return subprocess.Popen(
             [sys.executable, "-m", "pydartsnut_scratch", "--sb3", str(project),
              "--shm", display.name, "--data-store", str(tmp_path), *map(str, args)],
-            env=dict(os.environ, PYTHONPATH=str(tmp_path),
+            env=dict(os.environ, PYTHONPATH=os.pathsep.join(
+                (str(tmp_path), str(Path(pydartsnut_scratch.__file__).resolve().parents[1]))),
                      TEST_INPUT_SHM=input_name, DARTSNUT_CONTROLLER_MODE="off"),
             stderr=subprocess.PIPE, text=True,
         )
@@ -119,19 +122,20 @@ def quit_engine(process, sig=signal.SIGTERM):
         raise
 
 
+@pytest.mark.parametrize("mode", ["--widget-size", "--desktop-widget-size"])
 @pytest.mark.parametrize("size,guide,markers", [
     ((64, 32), ((0, 0), (63, 31)), (20, 44)),
     ((128, 64), ((32, 16), (95, 47)), (52, 76)),
     ((128, 128), ((32, 48), (95, 79)), (52, 76)),
 ])
-def test_widget_draws_native_pixels_and_moves_sprite_when_touching_colour(launch, size, guide, markers):
+def test_widget_draws_native_pixels_and_moves_sprite_when_touching_colour(launch, size, guide, markers, mode):
     width, height = size
     used = width * height * 3 + 1
     with segment(used) as display:
         padding = b"\x77" * (display.size - used)
         display.buf[used:] = padding
         # No input segment exists for this launch.
-        process = launch(display, display.name + "_input", "--widget-size", *size)
+        process = launch(display, display.name + "_input", mode, *size)
         try:
             first = read_frame(process, display, *size, ack=False)
             display.buf[0] = 2  # The consumer is still reading; don't publish over it.
@@ -162,10 +166,11 @@ def test_widget_draws_native_pixels_and_moves_sprite_when_touching_colour(launch
         attached.close()
 
 
-def test_widget_ignores_hardware_and_host_values(launch):
+@pytest.mark.parametrize("mode", ["--widget-size", "--desktop-widget-size"])
+def test_widget_ignores_hardware_and_host_values(launch, mode):
     with segment(64 * 32 * 3 + 1) as display, segment(64) as inputs:
         inputs.buf[1:49] = b"\xff" * 48
-        process = launch(display, inputs.name, "--widget-size", 64, 32,
+        process = launch(display, inputs.name, mode, 64, 32,
                          "--params", '{"dart_x": 0}')
         try:
             first = read_frame(process, display, 64, 32, ack=False)
@@ -182,6 +187,22 @@ def test_widget_ignores_hardware_and_host_values(launch):
             quit_engine(process)
 
 
+def test_installed_widget_uses_the_page_size_and_ignores_desktop_controls(launch, tmp_path):
+    (tmp_path / "control.json").write_text('{"seq":1,"action":"stop"}')
+    with segment(72 * 36 * 3 + 1) as display:
+        process = launch(display, display.name + "_input", "--widget-size", 72, 36)
+        try:
+            assert tuple(read_frame(process, display, 72, 36)[18, 24]) == WHITE
+            for _ in range(12):
+                frame = read_frame(process, display, 72, 36)
+                if tuple(frame[18, 48]) == WHITE:
+                    break
+            assert tuple(frame[18, 48]) == WHITE
+        finally:
+            stderr = quit_engine(process)
+        assert process.returncode == 0, stderr
+
+
 def test_widget_rejects_short_segment_without_unlinking_it(launch):
     with segment(64 * 32 * 3 + 1) as display:
         process = launch(display, display.name + "_input", "--widget-size", 128, 128)
@@ -190,6 +211,54 @@ def test_widget_rejects_short_segment_without_unlinking_it(launch):
         assert f"{display.size} bytes; widget needs 49153" in stderr
         attached = shared_memory.SharedMemory(name=display.name)
         attached.close()
+
+
+def test_desktop_widget_controls_and_live_edits_use_the_same_running_scene(launch, tmp_path):
+    project = tmp_path / "edges.sb3"
+    control = tmp_path / "control.json"
+
+    def action(seq, name):
+        staging = control.with_suffix(".tmp")
+        staging.write_text(json.dumps({"seq": seq, "action": name}))
+        staging.replace(control)
+
+    with segment(64 * 32 * 3 + 1) as display:
+        original = project.read_bytes()
+        process = launch(display, display.name + "_input", "--desktop-widget-size", 64, 32)
+        try:
+            assert tuple(read_frame(process, display, 64, 32)[16, 20]) == WHITE
+            action(1, "stop")
+            for _ in range(10):
+                assert tuple(read_frame(process, display, 64, 32)[16, 20]) == WHITE
+            assert project.read_bytes() == original
+
+            staging = project.with_suffix(".tmp")
+            with zipfile.ZipFile(project) as before, zipfile.ZipFile(staging, "w") as after:
+                manifest = json.loads(before.read("project.json"))
+                manifest["targets"][1]["y"] = 8
+                after.writestr("project.json", json.dumps(manifest))
+                for member in ("edges.svg", "marker.svg"):
+                    after.writestr(member, before.read(member))
+            staging.replace(project)
+
+            for _ in range(8):
+                frame = read_frame(process, display, 64, 32)
+                if tuple(frame[8, 20]) == WHITE:
+                    break
+            assert tuple(frame[8, 20]) == WHITE
+            for _ in range(10):
+                assert tuple(read_frame(process, display, 64, 32)[8, 20]) == WHITE
+
+            # The flag restarts scripts without reverting the live inspector's authored y.
+            action(2, "greenflag")
+            for _ in range(14):
+                frame = read_frame(process, display, 64, 32)
+                if tuple(frame[8, 44]) == WHITE:
+                    break
+            assert tuple(frame[8, 44]) == WHITE
+        finally:
+            stderr = quit_engine(process)
+        assert process.returncode == 0, stderr
 
 
 def test_default_desktop_frame_retains_full_panel_and_manual_start(launch):
