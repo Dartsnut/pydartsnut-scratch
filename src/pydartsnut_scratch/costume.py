@@ -27,7 +27,9 @@ class Costume:
 
 def load_costume(entry: dict, assets: dict[str, bytes]) -> Costume:
     md5ext = str(entry.get("md5ext") or "")
-    data = assets.get(md5ext) or assets.get(md5ext.rsplit("/", 1)[-1])
+    if md5ext in (".", "..") or any(c in md5ext for c in "/\\:\0"):
+        raise CostumeError(f"unsafe costume asset reference: {md5ext!r}")
+    data = assets.get(md5ext)
     if data is None:
         raise CostumeError(f"costume {entry.get('name')!r} is missing asset {md5ext!r}")
     name = str(entry.get("name") or md5ext)
