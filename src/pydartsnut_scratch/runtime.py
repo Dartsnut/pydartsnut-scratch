@@ -227,9 +227,13 @@ class Engine:
         # kept current while idle, so a button still held is not a fresh press.)
         self.inputs.mouse_down = False
         self._mouse_down = False
+        self.project.clear_clones()
         for target in self.project.targets():
             target.restore()
-        self.project.clear_clones()
+            target.pen_down = False
+            target.pen_last = None
+        self.renderer.clear_pen()
+        self._frame = None
         self.threads.clear()
         self._hat_state.clear()
         self.timer_origin = self.time
@@ -240,6 +244,12 @@ class Engine:
         self.threads.clear()
         self._reset_audio()
         self.project.clear_clones()
+        self.invalidate_frame()
+
+    def invalidate_frame(self) -> None:
+        """Repaint a stopped scene without discarding running colour-sensing state."""
+        if self.stopped:
+            self._frame = None
 
     def tick(self, dt: float = TICK) -> bytes:
         self.step(dt)

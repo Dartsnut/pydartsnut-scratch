@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import zipfile
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -17,6 +18,28 @@ class ProjectError(Exception):
 
 
 CLONE_LIMIT = 300
+
+_SPRITE_DEFAULTS = {
+    "x": 0.0, "y": 0.0, "size": 100.0, "direction": 90.0,
+    "visible": True, "rotation_style": "all around",
+}
+
+
+def authored_properties(entry: dict) -> dict:
+    properties = {}
+    for key, default in _SPRITE_DEFAULTS.items():
+        value = entry.get("rotationStyle" if key == "rotation_style" else key)
+        if key == "visible":
+            valid = isinstance(value, bool)
+        elif key == "rotation_style":
+            valid = value in ("all around", "left-right", "don't rotate")
+        else:
+            valid = (type(value) in (int, float) and abs(value) <= sys.float_info.max
+                     and (key != "size" or value >= 0))
+            if valid:
+                value = float(value)
+        properties[key] = value if valid else default
+    return properties
 
 
 @dataclass
@@ -69,11 +92,7 @@ class Target:
     def save_state(self) -> None:
         """Snapshot what a green flag restores."""
         self._saved = (
-            self.x,
-            self.y,
-            self.direction,
-            self.size,
-            self.visible,
+            {key: getattr(self, key) for key in _SPRITE_DEFAULTS},
             self.current_costume,
             self.bubble,
             dict(self.effects),
@@ -81,21 +100,31 @@ class Target:
             {key: [entry[0], list(entry[1])] for key, entry in self.lists.items()},
         )
 
+    def apply_authored_properties(self, properties: dict) -> bool:
+        if self._saved is None:
+            return False
+        authored = self._saved[0]
+        changed = False
+        for key, value in properties.items():
+            if authored[key] != value:
+                authored[key] = value
+                setattr(self, key, value)
+                changed = True
+        return changed
+
     def restore(self) -> None:
         if self._saved is None:
             return
         (
-            self.x,
-            self.y,
-            self.direction,
-            self.size,
-            self.visible,
+            authored,
             self.current_costume,
             self.bubble,
             effects,
             variables,
             lists,
         ) = self._saved
+        for key, value in authored.items():
+            setattr(self, key, value)
         self.effects = dict(effects)
         self.lists = {key: [entry[0], list(entry[1])] for key, entry in lists.items()}
         self.variables = {key: [entry[0], entry[1]] for key, entry in variables.items()}
@@ -244,16 +273,10 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     current = int(entry.get("currentCostume") or 0)
     if costumes:
         current = min(max(current, 0), len(costumes) - 1)
-    direction, size = entry.get("direction"), entry.get("size")
     return Target(
         name=str(entry.get("name") or "target"),
         is_stage=bool(entry.get("isStage")),
-        x=float(entry.get("x") or 0),
-        y=float(entry.get("y") or 0),
-        direction=float(90 if direction is None else direction),
-        size=float(100 if size is None else size),
-        visible=bool(entry.get("visible", True)),
-        rotation_style=str(entry.get("rotationStyle") or "all around"),
+        **authored_properties(entry),
         current_costume=current,
         layer_order=int(entry.get("layerOrder") or 0),
         costumes=costumes,

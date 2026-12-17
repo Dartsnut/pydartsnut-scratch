@@ -78,7 +78,9 @@ def _run(project, device, args) -> int:
             if args.game:
                 next_frame = _game_frames(engine, inputs)
             else:
-                next_frame = _desktop_frames(engine, inputs, args.data_store)
+                from .live_project import LiveProject
+
+                next_frame = _desktop_frames(engine, inputs, args.data_store, LiveProject(args.sb3))
             deadline = time.perf_counter()
             while device.running:
                 device.update_frame_buffer(next_frame())
@@ -93,12 +95,15 @@ def _run(project, device, args) -> int:
     return 0
 
 
-def _desktop_frames(engine, inputs, data_store):
+def _desktop_frames(engine, inputs, data_store, live):
     control = ControlFile(os.path.join(data_store, "control.json"))
     frame = bytearray(PANEL_BYTES)  # The SDK requires a bytearray.
 
     def next_frame():
-        for action in control.poll():
+        # Consume the latest authored state before a flag can restore it.
+        actions = control.poll()
+        live.refresh(engine)
+        for action in actions:
             if action == "greenflag":
                 engine.green_flag()
             else:
