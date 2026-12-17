@@ -1,0 +1,12 @@
+{
+  "Sans Serif": { "file": "NotoSans-Regular.ttf" },
+  "Serif": { "file": "NotoSerif-Regular.ttf" },
+  "Handwriting": { "file": "Kalam-Regular.ttf" },
+  "Marker": { "file": "PermanentMarker-Regular.ttf" },
+  "Curly": { "file": "Pacifico-Regular.ttf" },
+  "Pixel": { "file": "PressStart2P-Regular.ttf" },
+  "中文": { "file": "NotoSansCJK-Regular.ttc", "index": 2 },
+  "日本語": { "file": "NotoSansCJK-Regular.ttc", "index": 0 },
+  "한국어": { "file": "NotoSansCJK-Regular.ttc", "index": 1 },
+  "Monospace": { "file": "NotoSansMono-Regular.ttf" }
+}

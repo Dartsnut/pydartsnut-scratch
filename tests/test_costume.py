@@ -53,17 +53,14 @@ def test_text_alone_reaches_ink():
     assert costume.image.toarray()[..., 3].max() == 255 and not costume.empty
 
 
-def test_text_without_a_usable_face_is_named_not_blank(monkeypatch, caplog):
-    from pydartsnut_scratch import costume_svg
-
-    monkeypatch.setattr(costume_svg, "_CANDIDATES", {k: () for k in costume_svg._CANDIDATES})
-    costume_svg._resolve.cache_clear()
-    try:
-        caplog.set_level(logging.WARNING)
-        load_costume({"name": "label", "md5ext": "b.svg"}, {"b.svg": TEXT_SVG})
-    finally:
-        costume_svg._resolve.cache_clear()
-    assert any("label" in r.getMessage() and "sans-serif" in r.getMessage() for r in caplog.records)
+def test_unknown_face_is_reported_and_uses_bundled_sans(caplog):
+    caplog.set_level(logging.WARNING)
+    entry = {"name": "label", "md5ext": "b.svg"}
+    expected = load_costume(entry, {"b.svg": TEXT_SVG})
+    svg = TEXT_SVG.replace(b"<text ", b'<text font-family="Missing Font" ')
+    actual = load_costume(entry, {"b.svg": svg})
+    assert (actual.image.toarray() == expected.image.toarray()).all()
+    assert "costume label: font 'Missing Font' uses bundled Sans Serif" in caplog.text
 
 
 def _png_data_uri(rgb: int, size: int = 10) -> str:
