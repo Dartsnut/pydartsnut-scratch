@@ -24,7 +24,7 @@ BACKDROP = """<svg xmlns="http://www.w3.org/2000/svg" width="128" height="160">
     <rect width="128" height="160" fill="#26384a"/>
     <rect x="32" y="64" width="1" height="1" fill="#00ff00"/>
     <rect x="95" y="95" width="1" height="1" fill="#ffff00"/>
-    <rect x="52" y="80" width="1" height="1" fill="#ff0000"/>
+    <rect x="52" y="72" width="1" height="9" fill="#ff0000"/>
 </svg>"""
 SPRITE = """<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
     <rect width="8" height="8" fill="white"/>
@@ -257,6 +257,7 @@ def test_desktop_widget_controls_and_live_edits_use_the_same_running_scene(launc
                 if tuple(frame[8, 44]) == WHITE:
                     break
             assert tuple(frame[8, 44]) == WHITE
+            assert tuple(frame[8, 20]) == (255, 0, 0)
         finally:
             stderr = quit_engine(process)
         assert process.returncode == 0, stderr
