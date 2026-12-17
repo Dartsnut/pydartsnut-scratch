@@ -67,6 +67,7 @@ def project_from_blocks(
     sounds: list[dict] | None = None,
     sound_assets: dict[str, bytes] | None = None,
     audio_sink=None,
+    extensions: tuple[str, ...] = (),
 ) -> Engine:
     costumes = (
         [{"name": "ball", "md5ext": "ball.svg", "rotationCenterX": 10, "rotationCenterY": 10}]
@@ -97,7 +98,8 @@ def project_from_blocks(
                 "x": 0,
                 "y": 0,
             },
-        ]
+        ],
+        "extensions": extensions,
     }
     path = tmp_path / "inline.sb3"
     with zipfile.ZipFile(path, "w") as archive:
@@ -414,13 +416,19 @@ def test_hardware_darts_broadcast_on_adjacent_ticks(tmp_path):
     assert engine.project.sprites[0].variables["fired"][1] == 2
 
 
-def test_unsupported_opcode_logs_once_and_keeps_running(tmp_path, caplog):
+@pytest.mark.parametrize(("extensions", "opcode"), [
+    ((), "control_deleteallclones"),
+    (("music",), "music_playDrumForBeats"),
+    (("text2speech",), "text2speech_speakAndWait"),
+    (("videoSensing",), "videoSensing_videoToggle"),
+])
+def test_unsupported_opcode_logs_once_and_keeps_running(tmp_path, caplog, extensions, opcode):
     blocks = {
         "hat": HAT | {"next": "weird"},
-        "weird": block("control_deleteallclones", next="move", parent="hat"),
+        "weird": block(opcode, next="move", parent="hat"),
         "move": block("motion_movesteps", parent="weird", inputs={"STEPS": [1, [4, "5"]]}),
     }
-    engine = project_from_blocks(tmp_path, blocks, name="Tester")
+    engine = project_from_blocks(tmp_path, blocks, extensions=extensions)
 
     caplog.set_level(logging.WARNING)
     engine.green_flag()
@@ -428,7 +436,7 @@ def test_unsupported_opcode_logs_once_and_keeps_running(tmp_path, caplog):
         engine.tick()
 
     messages = [record.getMessage() for record in caplog.records]
-    assert messages == ["unsupported opcode control_deleteallclones on Tester"]
+    assert messages == [f"unsupported opcode {opcode} on Tester"]
     assert engine.project.sprites[0].x == 5  # the rest of the script still ran
 
 

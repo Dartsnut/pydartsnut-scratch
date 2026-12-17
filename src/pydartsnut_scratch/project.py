@@ -167,6 +167,11 @@ def load(path: str | Path) -> Project:
 
 
 def from_json(data: dict, assets: dict[str, bytes]) -> Project:
+    urls = data.get("extensionURLs", {})
+    if not isinstance(urls, dict):
+        raise ValueError("invalid extensionURLs: expected an object")
+    if urls:
+        raise ValueError("project loads custom extensions; external extensions are not allowed")
     raw_targets = data.get("targets") or []
     stage_json = next((entry for entry in raw_targets if entry.get("isStage")), None)
     if stage_json is None:
