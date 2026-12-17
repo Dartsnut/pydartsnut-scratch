@@ -24,6 +24,7 @@ import math
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import skia
@@ -228,26 +229,26 @@ def _paint(special: _Special, name: str) -> skia.Paint:
     return paint
 
 
-def _href_bytes(href: str, assets: dict[str, bytes]) -> bytes | None:
+def _href_bytes(href: str, read_asset: Callable[[str], bytes | None]) -> bytes | None:
     if href.startswith("data:"):
         head, _, payload = href.partition(",")
         if ";base64" in head:
             return base64.b64decode(payload + "=" * (-len(payload) % 4))
         return urllib.parse.unquote_to_bytes(payload)
     # Only members of the archive being opened: a project must not read the viewer's disk.
-    return assets.get(href)
+    return read_asset(href)
 
 
-def _draw_image(canvas: skia.Canvas, special: _Special, name: str, assets: dict[str, bytes]) -> None:
+def _draw_image(canvas: skia.Canvas, special: _Special, name: str, read_asset: Callable[[str], bytes | None]) -> None:
     el = special.el
     href = el.get(f"{{{_XLINK_NS}}}href") or el.get("href") or ""
-    data = _href_bytes(href, assets)
+    data = _href_bytes(href, read_asset)
     if data is None:
         log.warning("costume %s: <image> href %.60r is neither a data URI nor a member of the project archive; not drawn", name, href)
         return
     if data.lstrip().startswith((b"<svg", b"<?xml")):
         try:
-            image = rasterise_svg(data, name, assets)
+            image = rasterise_svg(data, name, read_asset)
         except ValueError:
             image = None
     else:
@@ -355,7 +356,7 @@ def _draw_text(canvas: skia.Canvas, special: _Special, name: str) -> None:
 
 
 # --- entry -----------------------------------------------------------------
-def rasterise_svg(data: bytes, name: str, assets: dict[str, bytes]) -> skia.Image | None:
+def rasterise_svg(data: bytes, name: str, read_asset: Callable[[str], bytes | None]) -> skia.Image | None:
     """The costume at its natural size, or None when it has no size to draw at.
 
     Raises ValueError when `data` is not an SVG at all.
@@ -394,7 +395,7 @@ def rasterise_svg(data: bytes, name: str, assets: dict[str, bytes]) -> skia.Imag
         if not isinstance(layer, _Special):
             _draw_shapes(canvas, root, layer, (width, height))
         elif _local(layer.el.tag) == "image":
-            _draw_image(canvas, layer, name, assets)
+            _draw_image(canvas, layer, name, read_asset)
         else:
             _draw_text(canvas, layer, name)
     return surface.makeImageSnapshot()

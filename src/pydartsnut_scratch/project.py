@@ -42,6 +42,10 @@ def authored_properties(entry: dict) -> dict:
     return properties
 
 
+def authored_costume(entry: dict, count: int) -> int:
+    return min(max(int(entry.get("currentCostume") or 0), 0), max(0, count - 1))
+
+
 @dataclass
 class Sound:
     """A sound's headless duration and optional embedded WAV asset."""
@@ -111,6 +115,10 @@ class Target:
                 setattr(self, key, value)
                 changed = True
         return changed
+
+    def set_authored_costume(self, index: int) -> None:
+        if self._saved is not None and self._saved[1] != index:
+            self._saved = (self._saved[0], index, *self._saved[2:])
 
     def restore(self) -> None:
         if self._saved is None:
@@ -270,14 +278,11 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     volume = entry.get("volume")
     if not isinstance(volume, (int, float)):
         volume = 100.0
-    current = int(entry.get("currentCostume") or 0)
-    if costumes:
-        current = min(max(current, 0), len(costumes) - 1)
     return Target(
         name=str(entry.get("name") or "target"),
         is_stage=bool(entry.get("isStage")),
         **authored_properties(entry),
-        current_costume=current,
+        current_costume=authored_costume(entry, len(costumes)),
         layer_order=int(entry.get("layerOrder") or 0),
         costumes=costumes,
         sounds=sounds,
