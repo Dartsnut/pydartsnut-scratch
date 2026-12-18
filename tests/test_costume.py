@@ -20,18 +20,33 @@ TEXT_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="40" 
 </svg>"""
 
 FLAT_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="40" height="24">
-  <rect x="0" y="0" width="40" height="24" fill="#3366cc"/>
+  <g transform="translate(3 2)"><rect width="30" height="20" fill="#3366cc"/></g>
 </svg>"""
 
 
-def test_svg_renders_at_its_natural_size():
+def test_svg_without_viewbox_keeps_natural_size_transform_and_centre():
     costume = load_costume(
-        {"name": "flat", "md5ext": "a.svg", "rotationCenterX": 20, "rotationCenterY": 12},
+        {"name": "flat", "md5ext": "a.svg", "rotationCenterX": 0, "rotationCenterY": 7},
         {"a.svg": FLAT_SVG},
     )
     assert (costume.image.width(), costume.image.height()) == (40, 24)
-    pixel = costume.image.toarray()[1, 1]
-    assert tuple(pixel[:3]) == (0x33, 0x66, 0xCC)
+    assert costume.center == (0, 7)
+    pixels = costume.image.toarray()
+    assert pixels[1, 1, 3] == 0
+    assert tuple(pixels[3, 4]) == (0x33, 0x66, 0xCC, 255)
+
+
+def test_costume_resolves_the_standard_asset_id_without_rewriting(tmp_path):
+    project = tmp_path / "asset-id.sb3"
+    with zipfile.ZipFile(project, "w") as archive:
+        archive.writestr("project.json", json.dumps({"targets": [{
+            "isStage": True, "costumes": [{"assetId": "a", "dataFormat": "svg"}],
+        }]}))
+        archive.writestr("a.svg", FLAT_SVG)
+    original = project.read_bytes()
+    pixels = load(project).stage.costume.image.toarray()
+    assert tuple(pixels[3, 4]) == (0x33, 0x66, 0xCC, 255)
+    assert project.read_bytes() == original
 
 
 def test_svg_text_is_drawn(caplog):
@@ -51,17 +66,14 @@ def test_text_alone_reaches_ink():
     assert costume.image.toarray()[..., 3].max() == 255 and not costume.empty
 
 
-def test_text_without_a_usable_face_is_named_not_blank(monkeypatch, caplog):
-    from pydartsnut_scratch import costume_svg
-
-    monkeypatch.setattr(costume_svg, "_CANDIDATES", {k: () for k in costume_svg._CANDIDATES})
-    costume_svg._resolve.cache_clear()
-    try:
-        caplog.set_level(logging.WARNING)
-        load_costume({"name": "label", "md5ext": "b.svg"}, {"b.svg": TEXT_SVG})
-    finally:
-        costume_svg._resolve.cache_clear()
-    assert any("label" in r.getMessage() and "sans-serif" in r.getMessage() for r in caplog.records)
+def test_unknown_face_is_reported_and_uses_bundled_sans(caplog):
+    caplog.set_level(logging.WARNING)
+    entry = {"name": "label", "md5ext": "b.svg"}
+    expected = load_costume(entry, {"b.svg": TEXT_SVG})
+    svg = TEXT_SVG.replace(b"<text ", b'<text font-family="Missing Font" ')
+    actual = load_costume(entry, {"b.svg": svg})
+    assert (actual.image.toarray() == expected.image.toarray()).all()
+    assert "costume label: font 'Missing Font' uses bundled Sans Serif" in caplog.text
 
 
 def _png_data_uri(rgb: int, size: int = 10) -> str:
@@ -104,7 +116,9 @@ def test_asset_href_image_is_resolved_from_the_archive():
     assert costume.image.toarray()[4, 4][3] == 255
 
 
-@pytest.mark.parametrize("href", ["{path}", "file://{path}", "{dir}/x.png", "../x.png"])
+@pytest.mark.parametrize("href", [
+    "{path}", "file://{path}", "{dir}/x.png", "../x.png", "https://example.invalid/x.png",
+])
 def test_image_href_outside_the_archive_is_refused_not_read(tmp_path: Path, caplog, href: str):
     """A shared project must not paint a file off the viewer's disk onto the panel."""
     surface = skia.Surface(4, 4)
@@ -169,6 +183,30 @@ def test_missing_asset_is_reported_not_crashed(tmp_path: Path):
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("project.json", json.dumps(project))
     with pytest.raises(ProjectError, match="missing asset"):
+        load(path)
+
+
+@pytest.mark.parametrize("reference", ["../a.svg", "https://example.invalid/a.svg", "file:///a.svg"])
+def test_unsafe_costume_reference_cannot_alias_an_archive_member(tmp_path, reference):
+    path = tmp_path / "unsafe.sb3"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.json", json.dumps({
+            "targets": [{"isStage": True, "costumes": [{"md5ext": reference}]}],
+        }))
+        archive.writestr("a.svg", FLAT_SVG)
+    with pytest.raises(ProjectError, match="unsafe costume"):
+        load(path)
+
+
+def test_builtin_extension_cannot_load_a_url(tmp_path):
+    path = tmp_path / "unsafe.sb3"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("project.json", json.dumps({
+            "targets": [{"isStage": True}],
+            "extensions": ["music"],
+            "extensionURLs": {"music": "https://example.invalid/extension.js"},
+        }))
+    with pytest.raises(ProjectError, match="custom extension"):
         load(path)
 
 

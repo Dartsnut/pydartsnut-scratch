@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import sys
 import zipfile
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
 from .audio import decode_wav
-from .costume import Costume, CostumeError, load_costume
+from .costume import Costume, CostumeError, asset_member, load_costume
 
 
 class ProjectError(Exception):
@@ -17,6 +18,32 @@ class ProjectError(Exception):
 
 
 CLONE_LIMIT = 300
+
+_SPRITE_DEFAULTS = {
+    "x": 0.0, "y": 0.0, "size": 100.0, "direction": 90.0,
+    "visible": True, "rotation_style": "all around",
+}
+
+
+def authored_properties(entry: dict) -> dict:
+    properties = {}
+    for key, default in _SPRITE_DEFAULTS.items():
+        value = entry.get("rotationStyle" if key == "rotation_style" else key)
+        if key == "visible":
+            valid = isinstance(value, bool)
+        elif key == "rotation_style":
+            valid = value in ("all around", "left-right", "don't rotate")
+        else:
+            valid = (type(value) in (int, float) and abs(value) <= sys.float_info.max
+                     and (key != "size" or value >= 0))
+            if valid:
+                value = float(value)
+        properties[key] = value if valid else default
+    return properties
+
+
+def authored_costume(entry: dict, count: int) -> int:
+    return min(max(int(entry.get("currentCostume") or 0), 0), max(0, count - 1))
 
 
 @dataclass
@@ -58,6 +85,7 @@ class Target:
     pen_last: tuple[float, float] | None = None
     is_clone: bool = False
     original: Target | None = None
+    authored_id: str | None = None
     _saved: tuple | None = None
 
     @property
@@ -69,11 +97,7 @@ class Target:
     def save_state(self) -> None:
         """Snapshot what a green flag restores."""
         self._saved = (
-            self.x,
-            self.y,
-            self.direction,
-            self.size,
-            self.visible,
+            {key: getattr(self, key) for key in _SPRITE_DEFAULTS},
             self.current_costume,
             self.bubble,
             dict(self.effects),
@@ -81,21 +105,35 @@ class Target:
             {key: [entry[0], list(entry[1])] for key, entry in self.lists.items()},
         )
 
+    def apply_authored_properties(self, properties: dict) -> bool:
+        if self._saved is None:
+            return False
+        authored = self._saved[0]
+        changed = False
+        for key, value in properties.items():
+            if authored[key] != value:
+                authored[key] = value
+                setattr(self, key, value)
+                changed = True
+        return changed
+
+    def set_authored_costume(self, index: int) -> None:
+        if self._saved is not None and self._saved[1] != index:
+            self._saved = (self._saved[0], index, *self._saved[2:])
+
     def restore(self) -> None:
         if self._saved is None:
             return
         (
-            self.x,
-            self.y,
-            self.direction,
-            self.size,
-            self.visible,
+            authored,
             self.current_costume,
             self.bubble,
             effects,
             variables,
             lists,
         ) = self._saved
+        for key, value in authored.items():
+            setattr(self, key, value)
         self.effects = dict(effects)
         self.lists = {key: [entry[0], list(entry[1])] for key, entry in lists.items()}
         self.variables = {key: [entry[0], entry[1]] for key, entry in variables.items()}
@@ -166,13 +204,22 @@ def load(path: str | Path) -> Project:
         raise ProjectError(f"{path} is not a usable Scratch 3 project: {exc}") from exc
 
 
+def validate_extensions(data: dict) -> None:
+    urls = data.get("extensionURLs", {})
+    if not isinstance(urls, dict):
+        raise ValueError("invalid extensionURLs: expected an object")
+    if urls:
+        raise ValueError("project loads custom extensions; external extensions are not allowed")
+
+
 def from_json(data: dict, assets: dict[str, bytes]) -> Project:
+    validate_extensions(data)
     raw_targets = data.get("targets") or []
     stage_json = next((entry for entry in raw_targets if entry.get("isStage")), None)
     if stage_json is None:
         raise ValueError("no stage target")
     stage = _target(stage_json, assets)
-    sprites = [_target(entry, assets) for entry in raw_targets if not entry.get("isStage")]
+    sprites = [_target(entry, assets, index) for index, entry in enumerate(raw_targets) if not entry.get("isStage")]
 
     order = stage_json.get("layerOrder")
     if isinstance(order, list) and order and all(isinstance(name, str) for name in order):
@@ -209,12 +256,10 @@ def _blocks(entries: dict) -> dict[str, dict]:
 
 
 def _load_sound(entry: dict, assets: dict[str, bytes]) -> Sound:
-    asset_id = entry.get("assetId")
-    data_format = entry.get("dataFormat")
-    key = entry.get("md5ext") or (f"{asset_id}.{data_format}" if asset_id and data_format else "")
+    key = asset_member(entry)
     # Scratch stores hash-named assets at the archive root. Never interpret a reference as a path.
     asset = None
-    if isinstance(key, str) and key.lower().endswith(".wav") and not any(c in key for c in "/\\:"):
+    if key.lower().endswith(".wav") and not any(c in key for c in "/\\:\0"):
         asset = assets.get(key)
     try:
         rate = float(entry.get("rate") or 0)
@@ -224,10 +269,13 @@ def _load_sound(entry: dict, assets: dict[str, bytes]) -> Sound:
     return Sound(str(entry.get("name") or "sound"), seconds, asset)
 
 
-def _target(entry: dict, assets: dict[str, bytes]) -> Target:
+def _target(entry: dict, assets: dict[str, bytes], index: int | None = None) -> Target:
     # Each costume is rasterised exactly once, at load; the centre is per entry,
     # so entries sharing an md5 are deliberately not shared.
-    costumes = [load_costume(costume, assets) for costume in entry.get("costumes") or []]
+    costumes = [load_costume(costume, assets, i) for i, costume in enumerate(entry.get("costumes") or [])]
+    authored_id = entry.get("dartsnutTargetId")
+    if not isinstance(authored_id, str):
+        authored_id = None if index is None else f"original:{index}"
     sounds = [
         _load_sound(sound, assets)
         for sound in entry.get("sounds") or []
@@ -236,19 +284,12 @@ def _target(entry: dict, assets: dict[str, bytes]) -> Target:
     volume = entry.get("volume")
     if not isinstance(volume, (int, float)):
         volume = 100.0
-    current = int(entry.get("currentCostume") or 0)
-    if costumes:
-        current = min(max(current, 0), len(costumes) - 1)
     return Target(
         name=str(entry.get("name") or "target"),
         is_stage=bool(entry.get("isStage")),
-        x=float(entry.get("x") or 0),
-        y=float(entry.get("y") or 0),
-        direction=float(entry.get("direction") or 90),
-        size=float(entry.get("size") or 100),
-        visible=bool(entry.get("visible", True)),
-        rotation_style=str(entry.get("rotationStyle") or "all around"),
-        current_costume=current,
+        authored_id=authored_id,
+        **authored_properties(entry),
+        current_costume=authored_costume(entry, len(costumes)),
         layer_order=int(entry.get("layerOrder") or 0),
         costumes=costumes,
         sounds=sounds,

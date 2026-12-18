@@ -1,4 +1,4 @@
-"""Paint the 128x96 stage and composite it into the 128x160 panel."""
+"""Paint a native Scratch stage, one stage unit per pixel."""
 
 from __future__ import annotations
 
@@ -10,12 +10,8 @@ import skia
 from .project import Project, Target
 
 STAGE_WIDTH = 128
-STAGE_HEIGHT = 96
-PANEL_HEIGHT = 160
-PANEL_BYTES = STAGE_WIDTH * PANEL_HEIGHT * 3
-STAGE_UNITS_X = 240.0
-STAGE_UNITS_Y = 180.0
-UNIT = STAGE_WIDTH / (2 * STAGE_UNITS_X)  # panel pixels per stage unit
+STAGE_HEIGHT = 160
+PANEL_BYTES = STAGE_WIDTH * STAGE_HEIGHT * 3
 
 # 3x5 pixel font: enough for a say bubble, nothing more.
 _FONT: dict[str, str] = {
@@ -69,18 +65,10 @@ _GLYPH_HEIGHT = 5
 _BUBBLE_MAX_CHARS = 18
 
 
-def stage_to_px(x: float, y: float) -> tuple[float, float]:
-    return 64.0 + x * UNIT, 48.0 - y * UNIT
-
-
-def panel_to_stage(px: float, py: float) -> tuple[float, float]:
-    return (px - 64.0) / UNIT, (48.0 - py) / UNIT
-
-
 def sprite_bounds(sprite: Target) -> tuple[float, float, float, float] | None:
     """Axis-aligned stage-unit box of a sprite, with rotation folded in."""
     costume = sprite.costume
-    if costume is None or costume.empty:
+    if costume is None or costume.empty or sprite.size <= 0.0:
         return None
     scale = sprite.size / 100.0 / costume.resolution
     cx, cy = costume.center
@@ -88,25 +76,14 @@ def sprite_bounds(sprite: Target) -> tuple[float, float, float, float] | None:
     left, right = -cx * scale, (costume.image.width() - cx) * scale
     top, bottom = cy * scale, (cy - costume.image.height()) * scale
     if sprite.rotation_style == "all around":
-        radians = math.radians(sprite.direction - 90.0)
+        radians = math.radians(90.0 - sprite.direction)
         cos, sin = math.cos(radians), math.sin(radians)
         corners = [(x * cos - y * sin, x * sin + y * cos) for x in (left, right) for y in (top, bottom)]
         xs, ys = [c[0] for c in corners], [c[1] for c in corners]
         left, right, bottom, top = min(xs), max(xs), min(ys), max(ys)
+    elif sprite.rotation_style == "left-right" and sprite.direction < 0:
+        left, right = -right, -left
     return (sprite.x + left, sprite.y + bottom, sprite.x + right, sprite.y + top)
-
-
-def touching_edge(sprite: Target) -> bool:
-    bounds = sprite_bounds(sprite)
-    if bounds is None:
-        return False
-    left, bottom, right, top = bounds
-    return (
-        left < -STAGE_UNITS_X
-        or right > STAGE_UNITS_X
-        or bottom < -STAGE_UNITS_Y
-        or top > STAGE_UNITS_Y
-    )
 
 
 def point_in_sprite(sprite: Target, x: float, y: float) -> bool:
@@ -188,71 +165,102 @@ def _hue_matrix(turns: float) -> list[float]:
 
 
 class Renderer:
-    def __init__(self, project: Project) -> None:
+    def __init__(self, project: Project, *, width: int = STAGE_WIDTH, height: int = STAGE_HEIGHT) -> None:
         self.project = project
-        self.surface = skia.Surface(STAGE_WIDTH, STAGE_HEIGHT)
+        self.width, self.height = width, height
+        self.surface = skia.Surface(width, height)
+        self._colour_surface: skia.Surface | None = None
         # Pen marks live between the backdrop and the sprites and outlast a tick.
-        self.pen_surface = skia.Surface(STAGE_WIDTH, STAGE_HEIGHT)
-        self.frame = np.zeros((PANEL_HEIGHT, STAGE_WIDTH, 3), dtype=np.uint8)
+        self.pen_surface = skia.Surface(width, height)
         self._paint = skia.Paint(AntiAlias=False)
         self._sampling = skia.SamplingOptions(skia.FilterMode.kNearest)
         self._text_paint = skia.Paint(AntiAlias=False, Color=skia.ColorBLACK)
         self._balloon_paint = skia.Paint(AntiAlias=False, Color=skia.ColorWHITE)
         self._quantise_paint = skia.Paint(AntiAlias=False)
         self._mask_paint = skia.Paint(AntiAlias=False)
-        # A silhouette is coverage, not a sample (ADR-0004): any texel the
-        # costume covers is ink, so the mask filters down instead of picking one
-        # source pixel out of the fourteen a 128x96 texel spans.
-        self._mask_sampling = skia.SamplingOptions(
-            skia.FilterMode.kLinear, skia.MipmapMode.kLinear
-        )
         self._mask_cache: dict[int, tuple[Target, tuple, np.ndarray]] = {}
-        # The lattice collision is sampled on. Anything but UNIT is a
-        # measurement, not a mode: the harness compares this with 1.0 (the
-        # 480x360 stage) to price the divergence in ADR-0004.
-        self.collision_unit: float = UNIT
         self._pen_paint = skia.Paint(AntiAlias=False)
         self._outline_paint = skia.Paint(
             AntiAlias=False, Color=skia.ColorBLACK, Style=skia.Paint.kStroke_Style, StrokeWidth=1.0
         )
 
+    def stage_to_px(self, x: float, y: float) -> tuple[float, float]:
+        return self.width / 2 + x, self.height / 2 - y
+
+    def touching_edge(self, sprite: Target) -> bool:
+        bounds = sprite_bounds(sprite)
+        if bounds is None:
+            return False
+        left, bottom, right, top = bounds
+        return (
+            left < -self.width / 2 or right > self.width / 2
+            or bottom < -self.height / 2 or top > self.height / 2
+        )
+
     def render_stage(self) -> skia.Image:
         """Paint the stage on the same lattice used for collision sensing."""
         self._mask_cache.clear()
-        canvas = self.surface.getCanvas()
+        self._draw_scene(self.surface.getCanvas())
+        return self.surface.makeImageSnapshot()
+
+    def _draw_scene(self, canvas: skia.Canvas, *, exclude: Target | None = None) -> None:
         canvas.clear(skia.ColorBLACK)
         self._draw_backdrop(canvas)
         canvas.drawImage(
             self.pen_surface.makeImageSnapshot(), 0.0, 0.0, self._sampling, self._pen_paint
         )
         for sprite in self.project.sprites:
+            if sprite is not exclude:
+                self._draw_sprite(canvas, sprite)
+        if exclude is None:
+            for sprite in self.project.sprites:
+                self._draw_bubble(canvas, sprite)
+
+    def touches_colour(self, sprite: Target, colour: tuple[int, int, int], ink: tuple[int, int, int] | None = None) -> bool:
+        mask = self.ink_mask(sprite)
+        if mask is None or not mask.any():
+            return False
+        if self._colour_surface is None:
+            self._colour_surface = skia.Surface(self.width, self.height)
+        surface = self._colour_surface
+        canvas = surface.getCanvas()
+
+        def matches(rgb: tuple[int, int, int]) -> np.ndarray:
+            pixels = surface.makeImageSnapshot().toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)
+            return (pixels[..., 3] > 0) & np.all(
+                np.abs(pixels[..., :3].astype(np.int16) - np.array(rgb, dtype=np.int16)) <= 8,
+                axis=-1,
+            )
+
+        if ink is not None:
+            canvas.clear(skia.ColorTRANSPARENT)
             self._draw_sprite(canvas, sprite)
-        for sprite in self.project.sprites:
-            self._draw_bubble(canvas, sprite)
-        return self.surface.makeImageSnapshot()
+            mask = mask & matches(ink)
+            if not mask.any():
+                return False
+        self._draw_scene(canvas, exclude=sprite)
+        return bool((mask & matches(colour)).any())
 
     def render(self) -> bytes:
         pixels = self.render_stage().toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)
-        self.frame[:STAGE_HEIGHT] = pixels[..., :3]
-        self.frame[STAGE_HEIGHT:] = 0
-        return self.frame.tobytes()
+        return pixels[..., :3].tobytes()
 
     def clear_pen(self) -> None:
         self.pen_surface.getCanvas().clear(skia.ColorTRANSPARENT)
 
     def draw_pen_line(self, start, end, colour: tuple[int, int, int], size: float) -> None:
         paint = skia.Paint(AntiAlias=True, Color=skia.Color(*colour))
-        paint.setStrokeWidth(max(size * UNIT, 1.0))
+        paint.setStrokeWidth(max(size, 1.0))
         paint.setStrokeCap(skia.Paint.kRound_Cap)
         paint.setStyle(skia.Paint.kStroke_Style)
         canvas = self.pen_surface.getCanvas()
-        canvas.drawLine(*stage_to_px(*start), *stage_to_px(*end), paint)
+        canvas.drawLine(*self.stage_to_px(*start), *self.stage_to_px(*end), paint)
 
     def draw_pen_dot(self, point, colour: tuple[int, int, int], size: float) -> None:
         paint = skia.Paint(AntiAlias=True, Color=skia.Color(*colour))
         canvas = self.pen_surface.getCanvas()
-        radius = max(size * UNIT, 1.0) / 2.0
-        canvas.drawCircle(*stage_to_px(*point), radius, paint)
+        radius = max(size, 1.0) / 2.0
+        canvas.drawCircle(*self.stage_to_px(*point), radius, paint)
 
     def stamp(self, sprite: Target) -> None:
         """Draw a sprite onto the pen layer, exactly as it stands this frame."""
@@ -263,11 +271,9 @@ class Renderer:
         if costume is None:
             return
         image = costume.image
-        cover = max(STAGE_WIDTH / image.width(), STAGE_HEIGHT / image.height())
-        width, height = image.width() * cover, image.height() * cover
-        destination = skia.Rect.MakeXYWH(
-            (STAGE_WIDTH - width) / 2, (STAGE_HEIGHT - height) / 2, width, height
-        )
+        density = costume.resolution
+        left, top = self.stage_to_px(-costume.center[0] / density, costume.center[1] / density)
+        destination = skia.Rect.MakeXYWH(left, top, image.width() / density, image.height() / density)
         effects = self.project.stage.effects
         self._paint.setAlphaf((100.0 - effects.get("ghost", 0.0)) / 100.0)
         self._paint.setColorFilter(_colour_filter(effects))
@@ -279,22 +285,25 @@ class Renderer:
             self._paint,
         )
 
-    def _draw_sprite(self, canvas: skia.Canvas, sprite: Target) -> None:
+    def _draw_sprite(self, canvas: skia.Canvas, sprite: Target, *, mask: bool = False) -> None:
         costume = sprite.costume
-        if costume is None or costume.empty or not sprite.visible:
+        if costume is None or costume.empty or not sprite.visible or sprite.size <= 0.0:
             return
         effects = sprite.effects
-        ghost = effects.get("ghost", 0.0)
-        if ghost >= 100.0:
-            return
         bulge = 1.0 + effects.get("fisheye", 0.0) / 100.0
         if bulge <= 0.0:
             return
+        if mask:
+            paint = self._mask_paint
+        else:
+            ghost = effects.get("ghost", 0.0)
+            if ghost >= 100.0:
+                return
+            paint = self._paint
+            paint.setAlphaf((100.0 - ghost) / 100.0)
+            paint.setColorFilter(_colour_filter(effects))
         image = costume.image
-        paint = self._paint
-        paint.setAlphaf((100.0 - ghost) / 100.0)
-        paint.setColorFilter(_colour_filter(effects))  # None clears the filter
-        factor = UNIT * sprite.size / 100.0 / costume.resolution * bulge
+        factor = sprite.size / 100.0 / costume.resolution * bulge
         center_x, center_y = costume.center
         rect = skia.Rect.MakeLTRB(
             -center_x * factor,
@@ -307,47 +316,30 @@ class Renderer:
         if cell > 1:
             image, source, rect = _quantise(self, image, source, rect, cell)
         canvas.save()
-        self._place(canvas, sprite, UNIT)
+        self._place(canvas, sprite)
         canvas.drawImageRect(image, source, rect, self._sampling, paint)
         canvas.restore()
 
-    def _place(self, canvas: skia.Canvas, sprite: Target, unit: float) -> None:
-        """Move the canvas onto the sprite, so the caller draws in sprite space.
-
-        A mask takes the same path at any resolution, which is what makes a
-        480x360 reference and the 128x96 panel comparable: one transform, one
-        silhouette rule.
-        """
-        effects = sprite.effects
-        canvas.translate(
-            unit * STAGE_UNITS_X + sprite.x * unit, unit * STAGE_UNITS_Y - sprite.y * unit
-        )
+    def _place(self, canvas: skia.Canvas, sprite: Target) -> None:
+        canvas.translate(*self.stage_to_px(sprite.x, sprite.y))
         if sprite.rotation_style == "left-right":
             if sprite.direction < 0:
                 canvas.scale(-1.0, 1.0)
         elif sprite.rotation_style == "all around":
-            canvas.rotate(90.0 - sprite.direction)
+            canvas.rotate(sprite.direction - 90.0)
         # Whirl twists the sprite; a whole-sprite rotation is the approximation
         # this renderer can make without a mesh.
-        whirl = effects.get("whirl", 0.0)
+        whirl = sprite.effects.get("whirl", 0.0)
         if whirl:
             canvas.rotate(whirl)
 
-    def ink_mask(self, sprite: Target, unit: float = UNIT) -> np.ndarray | None:
-        """The sprite's silhouette as ink on a lattice of `unit` stage units.
-
-        Ink is `alpha > 0` on a texel taken at its centre, scratch-render's
-        silhouette rule sampled on a coarser lattice (ADR-0004). So contact
-        reads late rather than early — 1.1 to 5.2 stage units on the corpus
-        costumes — and a shape thinner than a texel has no ink at all.
-        """
+    def ink_mask(self, sprite: Target) -> np.ndarray | None:
+        """Sample the sprite's alpha silhouette on the same grid as drawing."""
         costume = sprite.costume
-        if costume is None or costume.empty or not sprite.visible:
+        if costume is None or costume.empty or not sprite.visible or sprite.size <= 0.0:
             return None
-        width, height = round(2 * STAGE_UNITS_X * unit), round(2 * STAGE_UNITS_Y * unit)
         key = (
-            id(sprite), id(costume), sprite.x, sprite.y, sprite.size, sprite.direction,
-            sprite.rotation_style, unit,
+            id(costume), sprite.x, sprite.y, sprite.size, sprite.direction, sprite.rotation_style,
             tuple(sorted(sprite.effects.items())),
         )
         # Keyed by id, but a clone can be deleted and another created inside one
@@ -356,36 +348,16 @@ class Renderer:
         cached = self._mask_cache.get(id(sprite))
         if cached is not None and cached[0] is sprite and cached[1] == key:
             return cached[2]
-        surface = skia.Surface(width, height)
+        surface = skia.Surface(self.width, self.height)
         canvas = surface.getCanvas()
         canvas.clear(skia.ColorTRANSPARENT)
-        bulge = 1.0 + sprite.effects.get("fisheye", 0.0) / 100.0
-        if bulge <= 0.0:
-            return None
-        image = costume.image
-        factor = unit * sprite.size / 100.0 / costume.resolution * bulge
-        center_x, center_y = costume.center
-        rect = skia.Rect.MakeLTRB(
-            -center_x * factor,
-            -center_y * factor,
-            (image.width() - center_x) * factor,
-            (image.height() - center_y) * factor,
-        )
-        source = skia.Rect.MakeWH(image.width(), image.height())
-        cell = _quantise_cell(sprite.effects)
-        if cell > 1:
-            image, source, rect = _quantise(self, image, source, rect, cell)
-        canvas.save()
-        self._place(canvas, sprite, unit)
-        canvas.drawImageRect(image, source, rect, self._mask_sampling, self._mask_paint)
-        canvas.restore()
+        self._draw_sprite(canvas, sprite, mask=True)
         mask = surface.makeImageSnapshot().toarray()[..., 3] > 0
         self._mask_cache[id(sprite)] = (sprite, key, mask)
         return mask
 
-    def masks_overlap(self, a: Target, b: Target, unit: float | None = None) -> bool:
-        unit = self.collision_unit if unit is None else unit
-        first, second = self.ink_mask(a, unit), self.ink_mask(b, unit)
+    def masks_overlap(self, a: Target, b: Target) -> bool:
+        first, second = self.ink_mask(a), self.ink_mask(b)
         if first is None or second is None:
             return False
         return bool((first & second).any())
@@ -398,9 +370,9 @@ class Renderer:
         width = len(text) * _GLYPH_ADVANCE + 1
         height = _GLYPH_HEIGHT + 2
         bounds = sprite_bounds(sprite)
-        top = stage_to_px(sprite.x, bounds[3] if bounds else sprite.y)[1] - height - 1
-        left = min(max(stage_to_px(sprite.x, sprite.y)[0] - width / 2, 0), STAGE_WIDTH - width)
-        top = min(max(top, 0), STAGE_HEIGHT - height)
+        top = self.stage_to_px(sprite.x, bounds[3] if bounds else sprite.y)[1] - height - 1
+        left = min(max(self.stage_to_px(sprite.x, sprite.y)[0] - width / 2, 0), self.width - width)
+        top = min(max(top, 0), self.height - height)
         balloon = skia.Rect.MakeXYWH(left, top, width, height)
         canvas.drawRect(balloon, self._balloon_paint)
         canvas.drawRect(balloon, self._outline_paint)

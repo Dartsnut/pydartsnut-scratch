@@ -1,0 +1,31 @@
+Scratch paint fonts — unmodified originals, redistributed with their licenses.
+
+Noto Sans, Noto Serif, Noto Sans Mono
+Copyright 2015–2021 Google LLC. All Rights Reserved.
+SIL Open Font License 1.1 — OFL-Noto.txt
+https://github.com/notofonts/noto-fonts/tree/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf
+
+Noto Sans CJK Regular OpenType collection (all regional and mono faces)
+Copyright 2014–2021 Adobe (http://www.adobe.com/).
+SIL Open Font License 1.1 — OFL-Noto-CJK.txt
+https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/OTC
+
+Kalam
+Copyright (c) 2014 Indian Type Foundry (info@indiantypefoundry.com).
+SIL Open Font License 1.1 — OFL-kalam.txt
+
+Permanent Marker
+Copyright (c) 2010 by Font Diner, Inc. All rights reserved.
+Apache License 2.0 — LICENSE-permanentmarker.txt
+
+Pacifico
+Copyright 2018 The Pacifico Project Authors (https://github.com/googlefonts/Pacifico).
+SIL Open Font License 1.1 — OFL-pacifico.txt
+
+Press Start 2P
+Copyright 2012 The Press Start 2P Project Authors (cody@zone38.net),
+with Reserved Font Name “Press Start 2P”.
+SIL Open Font License 1.1 — OFL-pressstart2p.txt
+
+Kalam, Permanent Marker, Pacifico, and Press Start 2P were obtained from
+https://github.com/google/fonts/tree/214da10a99e5a6d390cb7465c4bd217f4d3f41ce

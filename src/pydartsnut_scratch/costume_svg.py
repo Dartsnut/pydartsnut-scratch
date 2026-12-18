@@ -19,16 +19,17 @@ from __future__ import annotations
 
 import base64
 import copy
-import functools
 import logging
 import math
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
 import skia
+
+from .costume_fonts import glyph_family, resolve_fonts, text_font
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ _INHERITED = (
 
 _NUMBER = re.compile(r"\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _TRANSFORM = re.compile(r"(translate|scale|rotate|matrix|skewX|skewY)\s*\(([^)]*)\)")
+_TRANSFORM_ARITY = {"translate": (1, 2), "scale": (1, 2), "rotate": (1, 3), "matrix": (6,), "skewX": (1,), "skewY": (1,)}
 _SAMPLING = skia.SamplingOptions(skia.FilterMode.kLinear, skia.MipmapMode.kLinear)
 
 _BLEND = {
@@ -68,80 +70,6 @@ _NAMED = {
     "orange": 0xFFA500, "purple": 0x800080, "pink": 0xFFC0CB, "brown": 0xA52A2A,
     "cyan": 0x00FFFF, "magenta": 0xFF00FF, "transparent": None,
 }  # fmt: skip
-
-
-# --- fonts -----------------------------------------------------------------
-# No font ships with the engine (and none may be copied into it): a family is
-# resolved to the first system file that exists, per class, and cached. Scratch's
-# own faces are not on any system, so Handwriting/Marker/Curly/Pixel are an
-# *approximation* — a face of the same character, or Sans — and say so when used.
-_SYSTEM = "/System/Library/Fonts/"
-_SUPPLEMENTAL = "/System/Library/Fonts/Supplemental/"
-_LINUX = ("/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts/truetype/liberation/")
-_CANDIDATES: dict[str, tuple[str, ...]] = {
-    "sans": (
-        _SYSTEM + "Helvetica.ttc", _SUPPLEMENTAL + "Arial.ttf",
-        _LINUX[0] + "DejaVuSans.ttf", _LINUX[1] + "LiberationSans-Regular.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-    ),
-    "serif": (
-        _SYSTEM + "Times.ttc", _SUPPLEMENTAL + "Times New Roman.ttf",
-        _LINUX[0] + "DejaVuSerif.ttf", _LINUX[1] + "LiberationSerif-Regular.ttf",
-        "C:/Windows/Fonts/times.ttf",
-    ),
-    "mono": (
-        _SYSTEM + "Monaco.ttf", _SUPPLEMENTAL + "Courier New.ttf",
-        _LINUX[0] + "DejaVuSansMono.ttf", _LINUX[1] + "LiberationMono-Regular.ttf",
-        "C:/Windows/Fonts/cour.ttf",
-    ),
-    "handwriting": (_SUPPLEMENTAL + "Bradley Hand Bold.ttf", _SYSTEM + "Noteworthy.ttc"),
-    "marker": (_SYSTEM + "MarkerFelt.ttc", _SUPPLEMENTAL + "Chalkduster.ttf"),
-    "curly": (_SUPPLEMENTAL + "SnellRoundhand.ttc", _SUPPLEMENTAL + "Apple Chancery.ttf"),
-}  # fmt: skip
-_FAMILY_CLASS = {
-    "sans serif": "sans", "sans-serif": "sans", "scratch": "sans", "helvetica": "sans",
-    "arial": "sans", "serif": "serif", "times": "serif", "times new roman": "serif",
-    "monospace": "mono", "courier": "mono", "courier new": "mono", "pixel": "mono",
-    "handwriting": "handwriting", "marker": "marker", "curly": "curly",
-}  # fmt: skip
-# Classes whose face we reproduce; `pixel` shares "mono" but is not a pixel face.
-_EXACT = {"sans", "serif", "mono"}
-
-
-@functools.cache
-def _load_face(path: str) -> skia.Typeface | None:
-    return skia.Typeface.MakeFromFile(path, 0) if Path(path).is_file() else None
-
-
-@functools.cache
-def _resolve(family: str) -> tuple[skia.Typeface | None, bool]:
-    """The face for a CSS `font-family` list, and whether it is only an approximation."""
-    names = [n.strip().strip("'\"").lower() for n in family.split(",")]
-    known = next((n for n in names if n in _FAMILY_CLASS), None)
-    klass = _FAMILY_CLASS[known] if known else "sans"
-    approximate = known is None or known == "pixel" or klass not in _EXACT
-    for tried, candidates in ((klass, _CANDIDATES[klass]), ("sans", _CANDIDATES["sans"])):
-        for path in candidates:
-            face = _load_face(path)
-            if face is not None:
-                return face, approximate or tried != klass
-    return None, True
-
-
-@functools.cache
-def _glyph_fallback(codepoint: int) -> skia.Typeface | None:
-    """Some installed face that has this character (CJK, symbols), if the OS knows one."""
-    return skia.FontMgr.RefDefault().matchFamilyStyleCharacter(
-        "", skia.FontStyle(), [], codepoint
-    )
-
-
-def _font(face: skia.Typeface, size: float, bold: bool, italic: bool) -> skia.Font:
-    font = skia.Font(face, size)
-    font.setEmbolden(bold)  # one regular face stands in for every weight
-    font.setSkewX(-0.25 if italic else 0.0)
-    font.setSubpixel(True)
-    return font
 
 
 # --- small parsers ---------------------------------------------------------
@@ -168,6 +96,8 @@ def _matrix(value: str | None) -> skia.Matrix:
     result = skia.Matrix.I()
     for fn, args in _TRANSFORM.findall(value or ""):
         a = [float(v) for v in re.split(r"[\s,]+", args.strip()) if v]
+        if len(a) not in _TRANSFORM_ARITY[fn] or not all(map(math.isfinite, a)):
+            raise ValueError(f"invalid SVG transform {fn}({args})")
         if fn == "translate":
             step = skia.Matrix.Translate(a[0], a[1] if len(a) > 1 else 0.0)
         elif fn == "scale":
@@ -302,26 +232,26 @@ def _paint(special: _Special, name: str) -> skia.Paint:
     return paint
 
 
-def _href_bytes(href: str, assets: dict[str, bytes]) -> bytes | None:
+def _href_bytes(href: str, read_asset: Callable[[str], bytes | None]) -> bytes | None:
     if href.startswith("data:"):
         head, _, payload = href.partition(",")
         if ";base64" in head:
             return base64.b64decode(payload + "=" * (-len(payload) % 4))
         return urllib.parse.unquote_to_bytes(payload)
     # Only members of the archive being opened: a project must not read the viewer's disk.
-    return assets.get(href)
+    return read_asset(href)
 
 
-def _draw_image(canvas: skia.Canvas, special: _Special, name: str, assets: dict[str, bytes]) -> None:
+def _draw_image(canvas: skia.Canvas, special: _Special, name: str, read_asset: Callable[[str], bytes | None]) -> None:
     el = special.el
     href = el.get(f"{{{_XLINK_NS}}}href") or el.get("href") or ""
-    data = _href_bytes(href, assets)
+    data = _href_bytes(href, read_asset)
     if data is None:
         log.warning("costume %s: <image> href %.60r is neither a data URI nor a member of the project archive; not drawn", name, href)
         return
     if data.lstrip().startswith((b"<svg", b"<?xml")):
         try:
-            image = rasterise_svg(data, name, assets)
+            image = rasterise_svg(data, name, read_asset)
         except ValueError:
             image = None
     else:
@@ -353,17 +283,13 @@ def _pieces(text: ET.Element):
         yield None, child.tail
 
 
-def _runs(string: str, font: skia.Font, bold: bool, italic: bool, missing: list[str]) -> list[tuple[str, skia.Font]]:
-    """Split by which face has each character; a character no face has is recorded."""
+def _runs(string: str, families: tuple[str, ...], size: float, bold: bool, italic: bool, missing: list[str]) -> list[tuple[str, skia.Font]]:
     runs: list[list] = []
-    for ch, glyph in zip(string, font.textToGlyphs(string)):
-        use = font
-        if glyph == 0 and not ch.isspace():
-            alt = _glyph_fallback(ord(ch))
-            if alt is None:
-                missing.append(ch)
-            else:
-                use = _font(alt, font.getSize(), bold, italic)
+    for ch in string:
+        family = glyph_family(families, ord(ch))
+        if family is None and not ch.isspace():
+            missing.append(ch)
+        use = text_font(family or families[0], size, bold, italic)
         if runs and runs[-1][1] is use:
             runs[-1][0] += ch
         else:
@@ -374,16 +300,13 @@ def _runs(string: str, font: skia.Font, bold: bool, italic: bool, missing: list[
 def _draw_text(canvas: skia.Canvas, special: _Special, name: str) -> None:
     text, props = special.el, special.props
     family = props.get("font-family", "sans-serif")
-    face, approximate = _resolve(family)
-    if face is None:
-        log.warning("costume %s: <text> in %r has no usable font on this system; text not drawn", name, family)
-        return
+    families, approximate = resolve_fonts(family)
     if approximate:
-        log.warning("costume %s: font %r is approximated by %s", name, family, face.getFamilyName())
+        log.warning("costume %s: font %r uses bundled %s", name, family, families[0])
     weight = props.get("font-weight", "normal")
     bold = weight in ("bold", "bolder") or (_num(weight) or 0) >= 600
     italic = props.get("font-style", "normal") in ("italic", "oblique")
-    font = _font(face, _num(props.get("font-size"), 16.0) or 16.0, bold, italic)
+    size = _num(props.get("font-size"), 16.0) or 16.0
     anchor = props.get("text-anchor", "start")
     try:
         fill = _color(props.get("fill", "black"), special.opacity * (_num(props.get("fill-opacity"), 1.0) or 0.0))
@@ -413,7 +336,7 @@ def _draw_text(canvas: skia.Canvas, special: _Special, name: str) -> None:
                 string = string.lstrip()
         if not string.strip():
             continue
-        runs = _runs(string, font, bold, italic, missing)
+        runs = _runs(string, families, size, bold, italic, missing)
         width = sum(f.measureText(s) for s, f in runs)
         left = pen_x - (width if anchor == "end" else width / 2 if anchor == "middle" else 0.0) if chunk_start else pen_x
         cursor = left
@@ -432,11 +355,11 @@ def _draw_text(canvas: skia.Canvas, special: _Special, name: str) -> None:
         pen_x = left + width
     canvas.restore()
     if missing:
-        log.warning("costume %s: no installed font has %r; drawn as missing glyphs", name, "".join(dict.fromkeys(missing)))
+        log.warning("costume %s: no bundled font has %r; drawn as missing glyphs", name, "".join(dict.fromkeys(missing)))
 
 
 # --- entry -----------------------------------------------------------------
-def rasterise_svg(data: bytes, name: str, assets: dict[str, bytes]) -> skia.Image | None:
+def rasterise_svg(data: bytes, name: str, read_asset: Callable[[str], bytes | None]) -> skia.Image | None:
     """The costume at its natural size, or None when it has no size to draw at.
 
     Raises ValueError when `data` is not an SVG at all.
@@ -475,7 +398,7 @@ def rasterise_svg(data: bytes, name: str, assets: dict[str, bytes]) -> skia.Imag
         if not isinstance(layer, _Special):
             _draw_shapes(canvas, root, layer, (width, height))
         elif _local(layer.el.tag) == "image":
-            _draw_image(canvas, layer, name, assets)
+            _draw_image(canvas, layer, name, read_asset)
         else:
             _draw_text(canvas, layer, name)
     return surface.makeImageSnapshot()

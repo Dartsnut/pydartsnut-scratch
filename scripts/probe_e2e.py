@@ -21,7 +21,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "tests" / "fixtures" / "tracer.sb3"
 WIDTH, HEIGHT = 128, 160
-STAGE_ROW_BYTES = WIDTH * 96 * 3
 FRAME_BYTES = WIDTH * HEIGHT * 3
 
 
@@ -71,16 +70,14 @@ def main() -> int:
                 process.terminate()
                 _, stderr = process.communicate(timeout=10)
 
-        stage = frame[:STAGE_ROW_BYTES]
-        colours = {stage[index : index + 3] for index in range(0, len(stage), 3)}
+        colours = {frame[index : index + 3] for index in range(0, len(frame), 3)}
         assert len(frame) == FRAME_BYTES, f"frame is {len(frame)} bytes, expected {FRAME_BYTES}"
-        assert any(stage), "stage area is blank"
-        assert not any(frame[STAGE_ROW_BYTES:]), "rows below the stage are not black"
         assert len(colours) > 8, f"stage looks flat: {len(colours)} colours"
+        assert frame[-3:] == bytes.fromhex("3f7a3f"), "the tracer backdrop reaches the hidden footer"
 
-        sample = [tuple(stage[row * WIDTH * 3 : row * WIDTH * 3 + 3]) for row in (0, 48, 90)]
+        sample = [tuple(frame[row * WIDTH * 3 : row * WIDTH * 3 + 3]) for row in (0, 80, 159)]
         print(f"probe ok: {len(frame)} bytes, {len(colours)} distinct stage colours")
-        print(f"sample pixels (row 0, 48, 90): {sample}")
+        print(f"sample pixels (rows 0, 80, 159): {sample}")
         print(f"engine stderr: {stderr.strip() or '<empty>'}")
         return 0
     finally:
